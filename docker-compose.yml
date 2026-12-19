@@ -1,0 +1,21 @@
+name: daqfs-module
+
+services:
+  dev:
+    build: .
+    image: daqfs-module-dev
+    command: sleep infinity
+    init: true
+    volumes:
+      - .:/work
+      - ./.claude:/work/.claude:ro        # Claude permissions are read-only in the container
+      - build:/build                      # builds outside the bind mount: faster, keeps the project clean
+      - ccache:/ccache
+    ports:
+      - "127.0.0.1:20490:20490"           # the NFS server of the module, reachable from this host only
+    cap_add: [SYS_ADMIN, SYS_PTRACE]   # mount, gdb
+    security_opt: ["apparmor:unconfined", "seccomp:unconfined"]
+
+volumes:
+  build:
+  ccache:
