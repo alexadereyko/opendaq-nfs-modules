@@ -8,39 +8,49 @@ mkdir -p $dir
 timeout 15 mount -t nfs -o vers=3,proto=tcp,port=$port,mountport=$port,mountproto=tcp,nolock,soft,timeo=50,retrans=1,actimeo=0,sync 127.0.0.1:/ $dir || { cat $log; exit 1; }
 # The Rust tail of Ubuntu 26.04 waits for inotify events, which NFS does not have, so GNU tail is used
 export TAIL=$(command -v gnutail || echo tail)
-export D=$dir CH=$dir/Dev/RefDev0/IO/AI/RefCh0
+export SCRIPTS=$(dirname "$(realpath "$0")") D=$dir AI=$dir/Dev/RefDev0/IO/AI CH=$dir/Dev/RefDev0/IO/AI/RefCh0
 check() { local got; got=$(timeout 15 bash -c "$2" 2>&1); if [[ "$got" == $3 ]]; then echo "ok    $1"; else echo "FAIL  $1: got '${got:0:300}', expected '$3'"; failed=1; fi; }
 
-check "tree" 'ls $D' $'Dev\nFB\nIO*Srv*data.csv*'
-check "whole tree is readable" 'find $D -type f ! -name "data.*" -exec cat {} + > /dev/null && echo fine' 'fine'
+check "tree" 'ls $D' $'Active\nAvailableFunctionBlockTypes\nDescription\nDev\nFB\nIO\nName*'
+check "whole tree is readable" 'find $D -type f ! -name data.csv -exec cat {} + > /dev/null && echo fine' 'fine'
+check "a signal" 'ls $CH/Sig/AI0' $'Active\nDescription\nDescriptor\nDomainSignal\nLastValue\nName\ndata.csv'
 check "property" 'cat $CH/props/Waveform' 'Sine'
 check "set a selection by name" 'echo Rect > $CH/props/Waveform; cat $CH/props/Waveform' 'Rect'
 check "set a number" 'echo 2.5 > $CH/props/Amplitude; cat $CH/props/Amplitude' '2.5'
-check "wrong value" 'echo Nonsense > $CH/props/Waveform && echo accepted' '*Invalid*'
+check "wrong value" 'echo Nonsense > $CH/props/Waveform && echo accepted' '*Invalid argument*'
 check "value is unchanged" 'cat $CH/props/Waveform' 'Rect'
-check "unit" 'cat $CH/Sig/AI0/unit' 'V'
-check "last value" 'sleep 1; cat $CH/Sig/AI0/last' '*[0-9]*'
-check "descriptor is JSON" 'python3 -m json.tool < $CH/Sig/AI0/descriptor.json | grep -c AI0' '1'
-check "domain signal link" 'readlink $CH/Sig/AI0/time; cat $CH/Sig/AI0/time/unit' $'../AI0Time\ns'
+check "attribute" 'echo Left > $CH/Name; cat $CH/Name; echo RefCh0 > $CH/Name' 'Left'
+check "wrong attribute" 'echo maybe > $CH/Active && echo accepted' '*Invalid argument*'
+check "descriptor is JSON with the unit" 'python3 -c "import json, sys; print(json.load(sys.stdin)[\"unit\"][\"symbol\"])" < $CH/Sig/AI0/Descriptor' 'V'
+check "domain signal" 'readlink $CH/Sig/AI0/DomainSignal; grep -c 1970-01-01 $CH/Sig/AI0/DomainSignal/Descriptor' $'../AI0Time\n1'
+check "last value" 'cat $CH/Sig/AI0/LastValue' '*[0-9]*'
 check "cat ends" 'cat $CH/Sig/AI0/data.csv | head -1' '20??-??-??T??:??:??.?????????,*[0-9]*'
 check "tail -f is live, 1 kHz for 5 s" 'n=$(timeout 5 $TAIL -n 0 -f $CH/Sig/AI0/data.csv | wc -l); (( n > 3000 && n < 6000 )) && echo fine || echo $n lines' 'fine'
-check "no gaps in time" 'head -1 $CH/Sig/AI0/data.xy > /dev/null; sleep 2; cat $CH/Sig/AI0/data.xy | awk "NR > 1 && (\$1 - p < 0.0009 || \$1 - p > 0.0011) { bad++ } { p = \$1 } END { print (NR > 1000 && !bad) ? \"fine\" : NR \" lines, \" bad \" gaps\" }"' 'fine'
+check "no gaps in time" 'cat $CH/Sig/AI0/data.csv | python3 -c "
+import sys
+t = [int(l[17:19]) * 10**9 + int(l[20:29]) for l in sys.stdin]
+bad = sum((b - a) % (60 * 10**9) != 10**6 for a, b in zip(t, t[1:]))
+print(\"fine\" if len(t) > 1000 and not bad else (len(t), bad))"' 'fine'
 check "ls during a stream" '(timeout 3 $TAIL -f $CH/Sig/AI0/data.csv > /dev/null &) ; sleep 1; s=$(date +%s%N); ls -lR $D/Dev > /dev/null; e=$(( ($(date +%s%N) - s) / 1000000 )); (( e < 1500 )) && echo fine || echo $e ms' 'fine'
-check "table of a device" 'head -1 $D/Dev/RefDev0/data.csv; sleep 1; tail -n 1 $D/Dev/RefDev0/data.csv' $'time,RefCh0/AI0,RefCh1/AI1\n20*,*[0-9],*[0-9]'
-check "table of all devices" 'head -1 $D/data.csv' 'time,RefCh0/AI0,RefCh1/AI1'
-check "a channel of another rate is left out" 'echo false > $D/Dev/RefDev0/IO/AI/RefCh1/props/UseGlobalSampleRate; echo 500 > $D/Dev/RefDev0/IO/AI/RefCh1/props/SampleRate; sleep 2; tail -n 1 $D/Dev/RefDev0/data.csv' '20*,*[0-9],'
-check "the other channel goes on" 'timeout 3 $TAIL -n 0 -f $D/Dev/RefDev0/data.csv | grep -c ",$"' '[1-9]???'
-check "the channel comes back" 'echo true > $D/Dev/RefDev0/IO/AI/RefCh1/props/UseGlobalSampleRate; sleep 3; tail -n 1 $D/Dev/RefDev0/data.csv' '20*,*[0-9],*[0-9]'
+check "two signals joined by time" 'A=$CH/Sig/AI0/data.csv; B=$AI/RefCh1/Sig/AI1/data.csv; head -1 $A $B > /dev/null; sleep 1; LC_ALL=C join -t, <(cat $A) <(cat $B) | tail -n 1' '20*,*[0-9],*[0-9]'
+check "block types" 'grep -c RefFBModule $D/AvailableFunctionBlockTypes' '[1-9]*'
 check "add a block" 'mkdir $D/FB/RefFBModuleFFT && ls $D/FB' 'RefFBModuleFFT'
-check "add a block with a suffix" 'mkdir $D/FB/RefFBModuleStatistics_rms && ls $D/FB' $'RefFBModuleFFT\nRefFBModuleStatistics_rms'
 check "unknown block type" 'mkdir $D/FB/Nonsense' '*Invalid*'
-check "free port" 'cat $D/FB/RefFBModuleFFT/IP/.ports' '* free'
-check "connect by an absolute path" 'p=$(cut -d" " -f1 $D/FB/RefFBModuleFFT/IP/.ports); ln -s $CH/Sig/AI0 $D/FB/RefFBModuleFFT/IP/$p && cat $D/FB/RefFBModuleFFT/IP/$p/unit' 'V'
-check "spectrum" 'head -1 $D/FB/RefFBModuleFFT/Sig/*Ampl*/data.csv > /dev/null; sleep 2; tail -n 1 $D/FB/RefFBModuleFFT/Sig/*Ampl*/data.csv | tr "," "\n" | wc -l' '[1-9]*'
-check "spectrum is live" 'timeout 4 $TAIL -n 0 -f $D/FB/RefFBModuleFFT/Sig/*Ampl*/data.csv | wc -l' '[1-9]*'
-check "disconnect" 'rm $D/FB/RefFBModuleFFT/IP/* && cat $D/FB/RefFBModuleFFT/IP/.ports' '* free'
-check "connect by a relative path" 'cd $D/FB/RefFBModuleFFT/IP; ln -s ../../../Dev/RefDev0/IO/AI/RefCh1/Sig/AI1 $(cut -d" " -f1 .ports) && cat .ports' '* connected'
-check "remove blocks" 'rmdir $D/FB/RefFBModuleFFT $D/FB/RefFBModuleStatistics_rms && ls $D/FB' ''
+check "free port" 'ls $D/FB/RefFBModuleFFT/IP/Input' $'Active\nDescription\nName*'
+check "connect by an absolute path" 'ln -s $CH/Sig/AI0 $D/FB/RefFBModuleFFT/IP/Input/Signal && cat $D/FB/RefFBModuleFFT/IP/Input/Signal/Name' 'AI0'
+check "spectrum" 'sleep 2; f=$D/FB/RefFBModuleFFT/Sig/FFT_Ampl/data.csv; head -1 $f > /dev/null; sleep 2; tail -n 1 $f | tr "," "\n" | wc -l' '[1-9]??*'
+check "disconnect" 'rm $D/FB/RefFBModuleFFT/IP/Input/Signal && ls $D/FB/RefFBModuleFFT/IP/Input | grep -c Signal' '0'
+check "connect by a relative path" 'cd $D/FB/RefFBModuleFFT/IP/Input; ln -s ../../../../Dev/RefDev0/IO/AI/RefCh1/Sig/AI1 Signal && cat Signal/Name' 'AI1'
+check "remove a block" 'rmdir $D/FB/RefFBModuleFFT && ls $D/FB' ''
+
+# MultiReader2 at work: the sum of two channels, one of which changes its rate
+export SUM=$D/FB/RefFBModuleSumReader_demo
+check "add a sum" 'mkdir $SUM && ls $SUM/IP && cat $SUM/Status' $'SumPort_1\nComponentStatus: Warning: No signals connected!'
+check "a new port for each signal" 'ln -s $CH/Sig/AI0 $SUM/IP/SumPort_1/Signal && ln -s $AI/RefCh1/Sig/AI1 $SUM/IP/SumPort_2/Signal && ls $SUM/IP' $'SumPort_1\nSumPort_2\nSumPort_3'
+check "the sum is right in every row" 'echo 20 > $AI/RefCh1/props/Frequency; sleep 1; f="$CH/Sig/AI0/data.csv $AI/RefCh1/Sig/AI1/data.csv $SUM/Sig/Sum/data.csv"; head -1 $f > /dev/null; sleep 2; python3 $SCRIPTS/check_sum.py $f' 'fine'
+check "another rate is reported" 'echo false > $AI/RefCh1/props/UseGlobalSampleRate; echo 500 > $AI/RefCh1/props/SampleRate; sleep 2; cat $SUM/Status' '*Warning: SumPort_2:*rate differs*'
+check "the block recovers" 'echo true > $AI/RefCh1/props/UseGlobalSampleRate; sleep 3; cat $SUM/Status' 'ComponentStatus: Ok'
+check "remove the sum" 'rmdir $SUM && ls $D/FB' ''
 check "devices cannot be removed" 'rmdir $D/Dev/RefDev0' '*denied*'
 timeout 10 umount $dir || failed=1
 kill $server; ( sleep 10; kill -9 $server 2>/dev/null && echo "FAIL  the server did not stop" ) & wait $server; code=$?

@@ -2,7 +2,7 @@ set(MODULE_NAME nfs_server_module)
 set(TEST_APP test_${MODULE_NAME})
 
 # A module exports its entry points only, so the classes under test are compiled in
-set(SOURCES component_nodes property_nodes sample_logs signal_source table_source text_format)
+set(SOURCES component_nodes property_nodes sample_logs signal_source text_format)
 list(TRANSFORM SOURCES PREPEND ../src/)
 list(TRANSFORM SOURCES APPEND .cpp)
 

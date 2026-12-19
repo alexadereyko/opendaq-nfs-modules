@@ -76,7 +76,6 @@ TEST(TextFormatTest, Values)
     EXPECT_EQ(toText(Integer(-5)), "-5");
     EXPECT_EQ(toText(Boolean(true)), "true");
     EXPECT_EQ(toText(nullptr), "");
-    EXPECT_EQ(toJsonString("a\"b\\c\n"), "\"a\\\"b\\\\c\\u000a\"");
 }
 
 class SignalSourceTest : public testing::Test
@@ -117,23 +116,15 @@ TEST_F(SignalSourceTest, ScalesAndFollowsDescriptorChanges)
                            .setDimensions(List<IDimension>(Dimension(LinearDimensionRule(1, 0, 2))))
                            .build();
     signal.setDescriptor(scaled);
-    SignalSource csv(signal, SampleFormat::Csv);
-    SignalSource xy(signal, SampleFormat::Xy);
-    SignalSource raw(signal, SampleFormat::Raw);
+    SignalSource source(signal);
 
     send(scaled, 2, {1, 2}, 100);
     signal.setDescriptor(pairs);
     send(pairs, 1, {7, 8}, 120);
 
     std::string text;
-    csv.readInto(text);
+    source.readInto(text);
     EXPECT_EQ(text, "2026-01-01T00:00:00.100000000,1.5\n2026-01-01T00:00:00.110000000,2\n2026-01-01T00:00:00.120000000,7,8\n");
-    text.clear();
-    xy.readInto(text);
-    EXPECT_EQ(text, "0 1.5\n0.01 2\n0.02 7 8\n");
-    text.clear();
-    raw.readInto(text);
-    EXPECT_EQ(text.size(), 4 * sizeof(double));
 }
 
 class TreeTest : public testing::Test
@@ -207,24 +198,41 @@ TEST_F(TreeTest, WritesProperties)
     EXPECT_FALSE(at<nfs::TextFile>(channel + "props/TestReadOnly")->isWritable());
 }
 
+TEST_F(TreeTest, ShowsAndWritesAttributes)
+{
+    EXPECT_EQ(at<nfs::TextFile>(channel + "Name")->content(), "RefCh0\n");
+    at<nfs::TextFile>(channel + "Name")->write("Left\n");
+    EXPECT_EQ(at<nfs::TextFile>(channel + "Name")->content(), "Left\n");
+    EXPECT_NO_THROW(at<nfs::Directory>(channel));  // the path is made of IDs, not of names
+
+    at<nfs::TextFile>(channel + "Active")->write("false");
+    EXPECT_FALSE(instance.getChannelsRecursive()[0].getActive());
+    EXPECT_EQ(errorOf([&] { at<nfs::TextFile>(channel + "Active")->write("maybe"); }), EINVAL);
+
+    EXPECT_NE(at<nfs::TextFile>(channel + "Sig/AI0/Descriptor")->content().find("\"symbol\": \"V\""), std::string::npos);
+    EXPECT_EQ(at<nfs::TextFile>(channel + "Status")->content(), "ComponentStatus: Ok\n");
+    EXPECT_EQ(errorOf([&] { at<nfs::TextFile>("/IO/Name"); }), ENOENT);  // a plain folder
+}
+
 TEST_F(TreeTest, BuildsAProcessingGraph)
 {
     at<nfs::Directory>("/FB")->makeDirectory("RefFBModuleStatistics_1a");
-    const auto ports = at<nfs::Directory>("/FB/RefFBModuleStatistics_1a/IP");
-    const std::string port = instance.getFunctionBlocks()[0].getInputPorts()[0].getLocalId();
+    const std::string portId = instance.getFunctionBlocks()[0].getInputPorts()[0].getLocalId();
+    const auto port = at<nfs::Directory>("/FB/RefFBModuleStatistics_1a/IP/" + portId);
 
-    for (const std::string& target : {std::string("/mnt/some where") + channel + "Sig/AI0", "../../.." + channel + "Sig/AI0"})
+    for (const std::string& target : {std::string("/mnt/some where") + channel + "Sig/AI0", "../../../.." + channel + "Sig/AI0"})
     {
-        ports->makeLink(port, target);
-        const auto link = std::dynamic_pointer_cast<nfs::Link>(ports->find(port));
+        port->makeLink("Signal", target);
+        const auto link = std::dynamic_pointer_cast<nfs::Link>(port->find("Signal"));
         ASSERT_TRUE(link);
-        EXPECT_EQ(link->target, "../../.." + channel + "Sig/AI0");
-        ports->removeLink(port);
-        EXPECT_FALSE(ports->find(port));
+        EXPECT_EQ(link->target, "../../../.." + channel + "Sig/AI0");
+        port->removeLink("Signal");
+        EXPECT_FALSE(port->find("Signal"));
     }
-    EXPECT_EQ(errorOf([&] { ports->makeLink(port, "/etc/passwd"); }), EINVAL);
-    EXPECT_EQ(errorOf([&] { ports->makeLink(port, ""); }), EINVAL);
-    EXPECT_EQ(errorOf([&] { ports->makeLink("nothing", channel + "Sig/AI0"); }), ENOENT);
+    EXPECT_EQ(errorOf([&] { port->makeLink("Signal", "/etc/passwd"); }), EINVAL);
+    EXPECT_EQ(errorOf([&] { port->makeLink("Signal", ""); }), EINVAL);
+    EXPECT_EQ(errorOf([&] { port->makeLink("Other", channel + "Sig/AI0"); }), EINVAL);
+    EXPECT_EQ(errorOf([&] { port->removeLink("Name"); }), EACCES);
     EXPECT_EQ(errorOf([&] { at<nfs::Directory>("/FB")->makeDirectory("Nonsense"); }), EINVAL);
 
     at<nfs::Directory>("/FB")->removeDirectory("RefFBModuleStatistics_1a");
@@ -243,7 +251,7 @@ TEST_F(TreeTest, ARecreatedBlockStartsANewLog)
     const auto openSamples = [&] {
         at<nfs::Directory>("/FB")->makeDirectory(block);
         const std::string port = instance.getFunctionBlocks()[0].getInputPorts()[0].getLocalId();
-        at<nfs::Directory>("/FB/" + block + "/IP")->makeLink(port, channel + "Sig/AI0");
+        at<nfs::Directory>("/FB/" + block + "/IP/" + port)->makeLink("Signal", channel + "Sig/AI0");
         const std::string signal = instance.getFunctionBlocks()[0].getSignals()[0].getLocalId();
         std::shared_ptr<nfs::GrowingFile> file;
         for (int i = 0; i < 100 && !file; ++i)  // the file appears with the descriptor
@@ -284,7 +292,7 @@ TEST_F(TreeTest, SurvivesDevicesRemovedWhileTheyAreRead)
     const auto readAll = [&] {
         while (!done)
         {
-            for (const std::string path : {"Sig/AI0/data.csv", "Sig/AI0/last", "Sig/AI0/descriptor.json", "props/Waveform"})
+            for (const std::string path : {"Sig/AI0/data.csv", "Sig/AI0/LastValue", "Sig/AI0/Descriptor", "props/Waveform"})
             {
                 try
                 {

@@ -100,9 +100,8 @@ int64_t TickConverter::toUnixNs(int64_t tick) const
     return originNs + static_cast<int64_t>(static_cast<Wide>(tick) * numerator * 1'000'000'000 / denominator);
 }
 
-SignalSource::SignalSource(const SignalPtr& signal, SampleFormat format)
+SignalSource::SignalSource(const SignalPtr& signal)
     : reader(PacketReader(signal))
-    , format(format)
 {
 }
 
@@ -127,12 +126,6 @@ void SignalSource::append(std::string& text, const DataPacketPtr& packet)
     if (values.empty())
         return;
 
-    if (format == SampleFormat::Raw)
-    {
-        text.append(reinterpret_cast<const char*>(values.data()), values.size() * sizeof(double));
-        return;
-    }
-
     std::vector<int64_t> times;
     if (const auto domain = packet.getDomainPacket(); domain.assigned() && TickConverter::isTime(domain.getDataDescriptor()))
     {
@@ -140,25 +133,19 @@ void SignalSource::append(std::string& text, const DataPacketPtr& packet)
         const TickConverter converter(domain.getDataDescriptor());
         for (auto& time : times)
             time = converter.toUnixNs(time);
-        if (!firstNs && !times.empty())
-            firstNs = times.front();
     }
 
-    const char separator = format == SampleFormat::Csv ? ',' : ' ';
     for (size_t sample = 0; sample < samples; ++sample)
     {
         if (!times.empty())
         {
-            if (format == SampleFormat::Csv)
-                appendTime(text, times[sample]);
-            else
-                appendNumber(text, static_cast<double>(times[sample] - *firstNs) / 1e9);
-            text.push_back(separator);
+            appendTime(text, times[sample]);
+            text.push_back(',');
         }
         for (size_t i = 0; i < width; ++i)
         {
             if (i > 0)
-                text.push_back(separator);
+                text.push_back(',');
             appendNumber(text, values[sample * width + i]);
         }
         text.push_back('\n');

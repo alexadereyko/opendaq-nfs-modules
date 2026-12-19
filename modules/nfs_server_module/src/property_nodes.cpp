@@ -21,17 +21,6 @@ T parseNumber(const std::string& text)
     return value;
 }
 
-bool parseBool(const std::string& text)
-{
-    for (const auto* const word : {"true", "True", "1", "on", "yes"})
-        if (text == word)
-            return true;
-    for (const auto* const word : {"false", "False", "0", "off", "no"})
-        if (text == word)
-            return false;
-    throw nfs::FsError(EINVAL, "'" + text + "' is neither true nor false");
-}
-
 // The stored value of the choice called `text`: its position in a list or its key in a dictionary
 BaseObjectPtr findChoice(const BaseObjectPtr& choices, const std::string& text)
 {

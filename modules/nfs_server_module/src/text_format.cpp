@@ -1,6 +1,9 @@
 #include <nfs_server_module/text_format.h>
 
+#include <nfs/vfs.h>
+
 #include <array>
+#include <cerrno>
 #include <charconv>
 #include <ctime>
 
@@ -75,20 +78,15 @@ std::string toText(const BaseObjectPtr& value)
     }
 }
 
-std::string toJsonString(const std::string& text)
+bool parseBool(const std::string& text)
 {
-    constexpr const char* Digits = "0123456789abcdef";
-    std::string json = "\"";
-    for (const char symbol : text)
-    {
-        if (symbol == '"' || symbol == '\\')
-            json.append(1, '\\').append(1, symbol);
-        else if (static_cast<unsigned char>(symbol) < 0x20)
-            json.append("\\u00").append(1, Digits[symbol >> 4]).append(1, Digits[symbol & 15]);
-        else
-            json.push_back(symbol);
-    }
-    return json + "\"";
+    for (const auto* const word : {"true", "True", "1", "on", "yes"})
+        if (text == word)
+            return true;
+    for (const auto* const word : {"false", "False", "0", "off", "no"})
+        if (text == word)
+            return false;
+    throw nfs::FsError(EINVAL, "'" + text + "' is neither true nor false");
 }
 
 END_NAMESPACE_OPENDAQ_NFS_SERVER_MODULE

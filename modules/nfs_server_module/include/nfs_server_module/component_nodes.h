@@ -1,15 +1,19 @@
 /*
- * The openDAQ component tree as files. The global ID of a component is its path:
+ * The openDAQ component tree as files. A directory is a component or a folder of components, so the global ID of a component
+ * is its path. Everything else is named after what openDAQ calls it:
  *
- *   <component>/props/<Property>     a value, see PropertyFile
- *   <signal>/data.csv, .xy, .f64     samples, see SampleLogs
- *   <signal>/last, unit, descriptor.json
- *   <signal>/time                    link to the domain signal
- *   <block>/IP/<port>                link to the connected signal: `ln -s` connects, `rm` disconnects
- *   <block>/IP/.ports                all ports, also those that are not connected
- *   <device>/data.csv               all channels of the device in one table, see TableSource
- *   <device>/FB/<TypeId>[_suffix]    `mkdir` adds a function block, `rmdir` removes it
- *   <device>/FB/.available           the types that can be added
+ *   <component>/Name, Description, Active    attributes, writable unless the component locks them
+ *   <component>/Status                       the statuses of a component that reports any
+ *   <component>/props/<Property>             a value, see PropertyFile
+ *   <signal>/Descriptor, LastValue           the descriptor is in the JSON of openDAQ
+ *   <signal>/DomainSignal                    link to the signal with the time
+ *   <port>/Signal                            link to the connected signal: `ln -s` connects, `rm` disconnects
+ *   <device or block>/AvailableFunctionBlockTypes
+ *   <device or block>/FB/<TypeId>[_suffix]   `mkdir` adds a function block, `rmdir` removes it
+ *
+ * Two names are made up: `props`, since a property may be called like a child component, and
+ *
+ *   <signal>/data.csv                        the samples, see SampleLogs
  */
 #pragma once
 #include <nfs/vfs.h>

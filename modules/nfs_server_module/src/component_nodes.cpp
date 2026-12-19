@@ -1,14 +1,14 @@
 #include <nfs_server_module/component_nodes.h>
 #include <nfs_server_module/property_nodes.h>
 #include <nfs_server_module/signal_source.h>
-#include <nfs_server_module/table_source.h>
 #include <nfs_server_module/text_format.h>
 
 #include <coreobjects/property_factory.h>
 #include <coreobjects/property_object_factory.h>
+#include <coretypes/json_serializer_factory.h>
 #include <opendaq/function_block_ptr.h>
 #include <opendaq/input_port_ptr.h>
-#include <opendaq/sample_type_traits.h>
+#include <opendaq/server_ptr.h>
 #include <algorithm>
 #include <cerrno>
 
@@ -23,28 +23,58 @@ struct Tree
     std::shared_ptr<SampleLogs> logs;
 };
 
-class ComputedFile final : public nfs::TextFile
+[[noreturn]] void refuse(const std::string& what, const std::exception& error)
+{
+    const bool denied = dynamic_cast<const AccessDeniedException*>(&error) != nullptr;
+    throw nfs::FsError(denied ? EACCES : EINVAL, what + ": " + error.what());
+}
+
+// What openDAQ answers to a getter; with a setter the file is writable
+class AttributeFile final : public nfs::TextFile
 {
 public:
-    ComputedFile(std::string name, std::function<std::string()> compute)
+    using Getter = std::function<std::string()>;
+    using Setter = std::function<void(const std::string&)>;
+
+    AttributeFile(std::string name, Getter get, Setter set = nullptr)
         : TextFile(std::move(name))
-        , compute(std::move(compute))
+        , get(std::move(get))
+        , set(std::move(set))
     {
     }
 
     std::string content() override
     {
-        return compute();
+        const auto text = get();
+        return text.empty() || text.back() != '\n' ? text + "\n" : text;
+    }
+
+    bool isWritable() const override
+    {
+        return static_cast<bool>(set);
+    }
+
+    void write(const std::string& text) override
+    {
+        const bool hasNewline = !text.empty() && text.back() == '\n';
+        try
+        {
+            set(text.substr(0, text.size() - (hasNewline ? 1 : 0)));
+        }
+        catch (const nfs::FsError&)
+        {
+            throw;
+        }
+        catch (const std::exception& e)
+        {
+            refuse("Attribute '" + name + "'", e);
+        }
     }
 
 private:
-    const std::function<std::string()> compute;
+    const Getter get;
+    const Setter set;
 };
-
-nfs::NodePtr file(std::string name, std::function<std::string()> compute)
-{
-    return std::make_shared<ComputedFile>(std::move(name), std::move(compute));
-}
 
 bool isInTree(const Tree& tree, const ComponentPtr& component)
 {
@@ -82,12 +112,6 @@ bool ownsBlocks(const ComponentPtr& component)
     return component.supportsInterface<IDevice>() || component.supportsInterface<IFunctionBlock>();
 }
 
-[[noreturn]] void refuse(const std::string& what, const std::exception& error)
-{
-    const bool denied = dynamic_cast<const AccessDeniedException*>(&error) != nullptr;
-    throw nfs::FsError(denied ? EACCES : EINVAL, what + ": " + error.what());
-}
-
 // Identifies the signal in the key of a log. The path alone would not do: a block that was removed and added again has the
 // same path, but its old signal is dead.
 std::string keyOf(const SignalPtr& signal)
@@ -95,34 +119,44 @@ std::string keyOf(const SignalPtr& signal)
     return toText(signal.getGlobalId()) + "@" + std::to_string(reinterpret_cast<uintptr_t>(signal.getObject()));
 }
 
-// --- signals ---
-
-std::string describeSignal(const SignalPtr& signal)
+// What a directory of any component shows besides its children. Plain folders are components too, but only group others.
+std::vector<nfs::NodePtr> detailsOf(const ComponentPtr& component)
 {
-    const auto describe = [](const DataDescriptorPtr& descriptor) {
-        std::string json = "\"sample_type\": " + toJsonString(convertSampleTypeToString(descriptor.getSampleType()));
-        if (const auto unit = descriptor.getUnit(); unit.assigned())
-            json += ", \"unit\": " + toJsonString(toText(unit.getSymbol()));
-        if (const auto origin = descriptor.getOrigin(); origin.assigned())
-            json += ", \"origin\": " + toJsonString(toText(origin));
-        if (const auto resolution = descriptor.getTickResolution(); resolution.assigned())
-            json += ", \"tick_resolution\": " + toJsonString(toText(resolution));
-        if (const auto rule = descriptor.getRule(); rule.assigned() && rule.getParameters().assigned())
-            for (const auto& [name, value] : rule.getParameters())
-                json += ", " + toJsonString("rule_" + toText(name)) + ": " + toJsonString(toText(value));
-        json += ", \"dimensions\": [";
-        for (const auto& dimension : descriptor.getDimensions())
-            json += (json.back() == '[' ? "" : ", ") + std::to_string(dimension.getSize());
-        return "{" + json + "]}";
-    };
+    if (component.supportsInterface<IFolder>() && !ownsBlocks(component) && !component.supportsInterface<IServer>())
+        return {};
 
-    std::string json = "{\n  \"global_id\": " + toJsonString(toText(signal.getGlobalId()));
-    if (const auto descriptor = signal.getDescriptor(); descriptor.assigned())
-        json += ",\n  \"value\": " + describe(descriptor);
-    if (const auto domain = signal.getDomainSignal(); domain.assigned() && domain.getDescriptor().assigned())
-        json += ",\n  \"domain\": " + describe(domain.getDescriptor());
-    return json + "\n}\n";
+    std::vector<nfs::NodePtr> nodes;
+    const auto locked = component.getLockedAttributes();
+    const auto add = [&](const std::string& name, AttributeFile::Getter get, AttributeFile::Setter set) {
+        const bool isLocked = std::any_of(locked.begin(), locked.end(), [&](const StringPtr& attribute) { return attribute == name; });
+        nodes.push_back(std::make_shared<AttributeFile>(name, std::move(get), isLocked ? nullptr : std::move(set)));
+    };
+    add("Name", [component] { return toText(component.getName()); }, [component](const std::string& text) { component.setName(text); });
+    add("Description",
+        [component] { return toText(component.getDescription()); },
+        [component](const std::string& text) { component.setDescription(text); });
+    add("Active",
+        [component] { return toText(component.getActive()); },
+        [component](const std::string& text) { component.setActive(parseBool(text)); });
+
+    if (const auto container = component.getStatusContainer(); container.assigned() && container.getStatuses().getCount() > 0)
+    {
+        nodes.push_back(std::make_shared<AttributeFile>("Status", [container] {
+            std::string text;
+            for (const auto& [name, value] : container.getStatuses())
+            {
+                const auto message = toText(container.getStatusMessage(name));
+                text += toText(name) + ": " + toText(value) + (message.empty() ? "" : ": " + message) + "\n";
+            }
+            return text;
+        }));
+    }
+    if (!component.getVisibleProperties().empty())
+        nodes.push_back(std::make_shared<PropertiesDirectory>("props", component));
+    return nodes;
 }
+
+// --- signals ---
 
 class SignalDirectory final : public nfs::Directory
 {
@@ -136,64 +170,46 @@ public:
 
     std::vector<nfs::NodePtr> children() override
     {
-        std::vector<nfs::NodePtr> nodes;
-        if (SignalSource::isReadable(signal))
-        {
-            nodes.push_back(samples("data.csv", SampleFormat::Csv));
-            nodes.push_back(samples("data.xy", SampleFormat::Xy));
-            nodes.push_back(samples("data.f64", SampleFormat::Raw));
-        }
-        nodes.push_back(file("last", [signal = signal] { return toText(signal.getLastValue()) + "\n"; }));
-        nodes.push_back(file("descriptor.json", [signal = signal] { return describeSignal(signal); }));
-        nodes.push_back(file("unit", [signal = signal] {
+        auto nodes = detailsOf(signal);
+        nodes.push_back(std::make_shared<AttributeFile>("LastValue", [signal = signal] { return toText(signal.getLastValue()); }));
+        nodes.push_back(std::make_shared<AttributeFile>("Descriptor", [signal = signal] {
             const auto descriptor = signal.getDescriptor();
-            const auto unit = descriptor.assigned() ? descriptor.getUnit() : nullptr;
-            return (unit.assigned() ? toText(unit.getSymbol()) : "") + "\n";
+            if (!descriptor.assigned())
+                return std::string();
+            const auto serializer = JsonSerializer(True);
+            descriptor.serialize(serializer);
+            return toText(serializer.getOutput());
         }));
         if (const auto domain = signal.getDomainSignal(); domain.assigned() && isInTree(tree, domain))
-            nodes.push_back(std::make_shared<nfs::Link>("time", relativePath(signal, domain)));
-        if (!signal.getVisibleProperties().empty())
-            nodes.push_back(std::make_shared<PropertiesDirectory>("props", signal));
+            nodes.push_back(std::make_shared<nfs::Link>("DomainSignal", relativePath(signal, domain)));
+        if (SignalSource::isReadable(signal))
+            nodes.push_back(std::make_shared<SampleFile>(
+                "data.csv", tree.logs, keyOf(signal), [signal = signal] { return std::make_unique<SignalSource>(signal); }));
         return nodes;
     }
 
 private:
-    nfs::NodePtr samples(const std::string& fileName, SampleFormat format) const
-    {
-        return std::make_shared<SampleFile>(fileName, tree.logs, keyOf(signal) + "/" + fileName, [signal = signal, format] {
-            return std::make_unique<SignalSource>(signal, format);
-        });
-    }
-
     const Tree tree;
     const SignalPtr signal;
 };
 
 // --- input ports ---
 
-class PortsDirectory final : public nfs::Directory
+class PortDirectory final : public nfs::Directory
 {
 public:
-    PortsDirectory(const Tree& tree, FolderPtr folder)
-        : Directory("IP")
+    PortDirectory(std::string name, const Tree& tree, InputPortPtr port)
+        : Directory(std::move(name))
         , tree(tree)
-        , folder(std::move(folder))
+        , port(std::move(port))
     {
     }
 
     std::vector<nfs::NodePtr> children() override
     {
-        // A port without a signal is absent, so that `ln -s` can create it
-        std::vector<nfs::NodePtr> nodes;
-        for (const auto& port : ports())
-            if (const auto signal = port.getSignal(); signal.assigned())
-                nodes.push_back(std::make_shared<nfs::Link>(port.getLocalId(), relativePath(folder, signal)));
-        nodes.push_back(file(".ports", [tree = tree, folder = folder] {
-            std::string text;
-            for (const auto& port : PortsDirectory(tree, folder).ports())
-                text += toText(port.getLocalId()) + (port.getSignal().assigned() ? " connected\n" : " free\n");
-            return text;
-        }));
+        auto nodes = detailsOf(port);
+        if (const auto signal = port.getSignal(); signal.assigned())
+            nodes.push_back(std::make_shared<nfs::Link>(SignalName, relativePath(port, signal)));
         return nodes;
     }
 
@@ -204,7 +220,8 @@ public:
 
     void makeLink(const std::string& childName, const std::string& target) override
     {
-        const auto port = portCalled(childName);
+        if (childName != SignalName)
+            throw nfs::FsError(EINVAL, "The link in an input port is called 'Signal', not '" + childName + "'");
         const auto signal = findSignal(target);
         try
         {
@@ -212,45 +229,32 @@ public:
         }
         catch (const std::exception& e)
         {
-            refuse("Port '" + childName + "' does not take the signal", e);
+            refuse("Port '" + name + "' does not take the signal", e);
         }
     }
 
     void removeLink(const std::string& childName) override
     {
-        portCalled(childName).disconnect();
+        if (childName != SignalName)
+            throw nfs::FsError(EACCES, "Cannot be removed: " + childName);
+        port.disconnect();
     }
 
 private:
-    std::vector<InputPortPtr> ports() const
-    {
-        std::vector<InputPortPtr> result;
-        for (const auto& item : folder.getItems())
-            if (const auto port = item.asPtrOrNull<IInputPort>(); port.assigned())
-                result.push_back(port);
-        return result;
-    }
-
-    InputPortPtr portCalled(const std::string& childName) const
-    {
-        for (const auto& port : ports())
-            if (port.getLocalId() == childName)
-                return port;
-        throw nfs::FsError(ENOENT, "No such input port: " + childName);
-    }
+    static constexpr const char* SignalName = "Signal";
 
     // `target` is whatever the user typed after `ln -s`: relative to the link, or an absolute path of the client. How much of
     // the latter is the mount point is unknown, so the longest tail that leads to a signal is taken.
     SignalPtr findSignal(const std::string& target) const
     {
-        ComponentPtr root = folder;
+        ComponentPtr root = port;
         while (root.getGlobalId() != tree.rootId)
             root = root.getParent();
 
         auto parts = nfs::splitPath(target);
         if (target.front() != '/')
         {
-            auto path = nfs::splitPath(folder.getGlobalId().toStdString().substr(tree.rootId.size()));
+            auto path = nfs::splitPath(port.getGlobalId().toStdString().substr(tree.rootId.size()));
             for (const auto& part : parts)
             {
                 if (part == ".." && !path.empty())
@@ -282,7 +286,7 @@ private:
     }
 
     const Tree tree;
-    const FolderPtr folder;
+    const InputPortPtr port;
 };
 
 // --- components ---
@@ -303,18 +307,7 @@ public:
 
     std::vector<nfs::NodePtr> children() override
     {
-        auto nodes = nodesOf(tree, folder, owner);
-        nodes.push_back(file(".available", [owner = owner] {
-            std::vector<std::string> ids;
-            for (const auto& [id, _] : withBlockOwner(owner, [](const auto& parent) { return parent.getAvailableFunctionBlockTypes(); }))
-                ids.push_back(id);
-            std::sort(ids.begin(), ids.end());
-            std::string text;
-            for (const auto& id : ids)
-                text += id + "\n";
-            return text;
-        }));
-        return nodes;
+        return nodesOf(tree, folder, owner);
     }
 
     bool isWritable() const override
@@ -334,7 +327,7 @@ public:
                     typeId = candidate;
             }
             if (typeId.empty())
-                throw nfs::FsError(EINVAL, "No function block type is called '" + childName + "', see .available");
+                throw nfs::FsError(EINVAL, "No function block type is called '" + childName + "', see AvailableFunctionBlockTypes");
 
             // Without an ID the core would pick its own, and the new directory would not have the requested name
             auto config = parent.getAvailableFunctionBlockTypes().get(typeId).createDefaultConfig();
@@ -397,9 +390,8 @@ public:
         std::vector<nfs::NodePtr> nodes;
         if (const auto folder = component.asPtrOrNull<IFolder>(); folder.assigned())
             nodes = nodesOf(tree, folder, blockOwner());
-        for (auto node : {properties(), table()})
-            if (node)
-                nodes.push_back(std::move(node));
+        for (auto& node : details())
+            nodes.push_back(std::move(node));
         return nodes;
     }
 
@@ -407,43 +399,35 @@ public:
     // listed: links lead to them, since domain signals are often invisible.
     nfs::NodePtr find(const std::string& childName) override
     {
-        if (childName == PropertiesName)
-            return properties();
-        if (childName == TableName)
-            return table();
-        const auto folder = component.asPtrOrNull<IFolder>();
-        if (!folder.assigned() || !folder.hasItem(childName))
-            return nullptr;
-        return nodeOf(tree, folder, folder.getItem(childName), blockOwner());
+        if (const auto folder = component.asPtrOrNull<IFolder>(); folder.assigned() && folder.hasItem(childName))
+            return nodeOf(tree, folder, folder.getItem(childName), blockOwner());
+        for (auto& node : details())
+            if (node->name == childName)
+                return node;
+        return nullptr;
     }
 
 private:
-    static constexpr const char* PropertiesName = "props";
-    static constexpr const char* TableName = "data.csv";
-
     ComponentPtr blockOwner() const
     {
         return ownsBlocks(component) ? component : owner;
     }
 
-    nfs::NodePtr properties() const
+    std::vector<nfs::NodePtr> details() const
     {
-        if (component.getVisibleProperties().empty())
-            return nullptr;
-        return std::make_shared<PropertiesDirectory>(PropertiesName, component);
-    }
-
-    nfs::NodePtr table() const
-    {
-        const auto device = component.asPtrOrNull<IDevice>();
-        const auto columns = device.assigned() ? TableSource::columnsOf(device) : std::vector<TableSource::Column>();
-        if (columns.empty())
-            return nullptr;
-        // Another set of channels is another table, hence a new log
-        std::string key = toText(device.getGlobalId()) + "/" + TableName;
-        for (const auto& column : columns)
-            key += "\n" + keyOf(column.signal);
-        return std::make_shared<SampleFile>(TableName, tree.logs, key, [columns] { return std::make_unique<TableSource>(columns); });
+        auto nodes = detailsOf(component);
+        if (ownsBlocks(component))
+            nodes.push_back(std::make_shared<AttributeFile>("AvailableFunctionBlockTypes", [component = component] {
+                std::vector<std::string> ids;
+                for (const auto& [id, _] : withBlockOwner(component, [](const auto& parent) { return parent.getAvailableFunctionBlockTypes(); }))
+                    ids.push_back(id);
+                std::sort(ids.begin(), ids.end());
+                std::string text;
+                for (const auto& id : ids)
+                    text += id + "\n";
+                return text;
+            }));
+        return nodes;
     }
 
     const Tree tree;
@@ -456,12 +440,12 @@ nfs::NodePtr nodeOf(const Tree& tree, const FolderPtr& folder, const ComponentPt
     const std::string id = item.getLocalId();
     if (const auto signal = item.asPtrOrNull<ISignal>(); signal.assigned())
         return std::make_shared<SignalDirectory>(id, tree, signal);
+    if (const auto port = item.asPtrOrNull<IInputPort>(); port.assigned())
+        return std::make_shared<PortDirectory>(id, tree, port);
 
     const auto subfolder = item.asPtrOrNull<IFolder>();
     if (id == "FB" && subfolder.assigned() && ownsBlocks(folder))
         return std::make_shared<BlocksDirectory>(tree, subfolder, owner);
-    if (id == "IP" && subfolder.assigned())
-        return std::make_shared<PortsDirectory>(tree, subfolder);
     return std::make_shared<ComponentDirectory>(id, tree, item, owner);
 }
 
