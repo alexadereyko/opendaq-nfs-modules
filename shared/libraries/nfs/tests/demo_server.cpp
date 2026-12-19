@@ -19,7 +19,7 @@ int main(int argc, char** argv)
     const auto log = [](const std::string& message) { std::cerr << message << std::endl; };
     const auto inodes = std::make_shared<InodeTable>();
     MountProgram mount(inodes);
-    NfsProgram nfs(test::makeTree(), inodes, log);
+    NfsProgram nfs(test::makeTree(), inodes, std::make_shared<TreeLock>(), log);
 
     RpcServer server(log);
     server.addProgram(MountProgram::Number, MountProgram::Version, [&](RpcCall& call) { return mount.call(call); });

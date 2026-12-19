@@ -4,6 +4,7 @@
 #pragma once
 #include <nfs/inode_table.h>
 #include <nfs/rpc_server.h>
+#include <nfs/tree_lock.h>
 #include <nfs/vfs.h>
 #include <atomic>
 
@@ -16,7 +17,7 @@ public:
     static constexpr uint32_t Number = 100003;
     static constexpr uint32_t Version = 3;
 
-    NfsProgram(NodePtr root, std::shared_ptr<InodeTable> inodes, RpcServer::Log log);
+    NfsProgram(NodePtr root, std::shared_ptr<InodeTable> inodes, std::shared_ptr<TreeLock> treeLock, RpcServer::Log log);
 
     std::string call(RpcCall& request);
 
@@ -29,11 +30,19 @@ private:
 
     using Procedure = void (NfsProgram::*)(RpcCall&, XdrWriter&);
 
+    enum class Lock
+    {
+        Use,
+        Change,
+        Own  // the handler takes the lock itself
+    };
+
     struct ProcedureInfo
     {
         const char* name;
         Procedure handler;
         size_t failureSize;  // bytes after the status in a failed reply: attributes marked as absent
+        Lock lock = Lock::Use;
     };
 
     static const ProcedureInfo* procedureInfo(uint32_t number);
@@ -71,6 +80,7 @@ private:
 
     const NodePtr root;
     const std::shared_ptr<InodeTable> inodes;
+    const std::shared_ptr<TreeLock> treeLock;
     const RpcServer::Log log;
     std::atomic<uint64_t> revision{0};  // of the tree: a change through this server may affect any file
 };

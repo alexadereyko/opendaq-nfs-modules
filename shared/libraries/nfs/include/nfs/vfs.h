@@ -72,7 +72,8 @@ public:
         int64_t changedNs = 0;  // since the Unix epoch
     };
 
-    virtual void open() = 0;  // a client is about to read: start filling the file
+    virtual void open() = 0;         // a client is about to read: start filling the file
+    virtual void waitForData() = 0;  // a moment at most, so that the first read is not empty; runs in parallel to tree changes
     virtual State state() = 0;
     virtual std::string read(uint64_t offset, uint32_t count) = 0;
 };

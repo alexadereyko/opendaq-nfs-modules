@@ -56,7 +56,7 @@ protected:
 
     std::shared_ptr<MemoryDirectory> tree = makeTree();
     std::shared_ptr<InodeTable> inodes = std::make_shared<InodeTable>();
-    NfsProgram program{tree, inodes, [](const std::string&) {}};
+    NfsProgram program{tree, inodes, std::make_shared<TreeLock>(), [](const std::string&) {}};
 };
 
 TEST_F(NfsProgramTest, MountGivesTheRoot)

@@ -119,9 +119,10 @@ void remember(Inode& inode, std::string content)
 
 }
 
-NfsProgram::NfsProgram(NodePtr root, std::shared_ptr<InodeTable> inodes, RpcServer::Log log)
+NfsProgram::NfsProgram(NodePtr root, std::shared_ptr<InodeTable> inodes, std::shared_ptr<TreeLock> treeLock, RpcServer::Log log)
     : root(std::move(root))
     , inodes(std::move(inodes))
+    , treeLock(std::move(treeLock))
     , log(std::move(log))
 {
 }
@@ -129,21 +130,22 @@ NfsProgram::NfsProgram(NodePtr root, std::shared_ptr<InodeTable> inodes, RpcServ
 const NfsProgram::ProcedureInfo* NfsProgram::procedureInfo(uint32_t number)
 {
     constexpr size_t None = 0, Attributes = 4, Change = 8;
+    // WRITE changes the tree too: a property may be the number of channels
     static const ProcedureInfo procedures[] = {
         {"NULL", nullptr, None},
         {"GETATTR", &NfsProgram::getAttributes, None},
         {"SETATTR", &NfsProgram::setAttributes, Change},
         {"LOOKUP", &NfsProgram::lookup, Attributes},
-        {"ACCESS", &NfsProgram::access, Attributes},
+        {"ACCESS", &NfsProgram::access, Attributes, Lock::Own},
         {"READLINK", &NfsProgram::readLink, Attributes},
         {"READ", &NfsProgram::read, Attributes},
-        {"WRITE", &NfsProgram::write, Change},
+        {"WRITE", &NfsProgram::write, Change, Lock::Change},
         {"CREATE", &NfsProgram::create, Change},
-        {"MKDIR", &NfsProgram::makeDirectory, Change},
-        {"SYMLINK", &NfsProgram::makeSymlink, Change},
+        {"MKDIR", &NfsProgram::makeDirectory, Change, Lock::Change},
+        {"SYMLINK", &NfsProgram::makeSymlink, Change, Lock::Change},
         {"MKNOD", &NfsProgram::unsupported, Change},
-        {"REMOVE", &NfsProgram::remove, Change},
-        {"RMDIR", &NfsProgram::removeDirectory, Change},
+        {"REMOVE", &NfsProgram::remove, Change, Lock::Change},
+        {"RMDIR", &NfsProgram::removeDirectory, Change, Lock::Change},
         {"RENAME", &NfsProgram::unsupported, Change + Change},
         {"LINK", &NfsProgram::unsupported, Attributes + Change},
         {"READDIR", &NfsProgram::readDirectory, Attributes},
@@ -167,6 +169,13 @@ std::string NfsProgram::call(RpcCall& request)
     uint32_t status = StatusServerFault;
     try
     {
+        std::shared_lock<std::shared_mutex> use;
+        std::unique_lock<std::shared_mutex> change;
+        if (procedure->lock == Lock::Use)
+            use = treeLock->use();
+        else if (procedure->lock == Lock::Change)
+            change = treeLock->change();
+
         XdrWriter reply;
         reply.u32(0);
         (this->*procedure->handler)(request, reply);
@@ -327,6 +336,7 @@ void NfsProgram::setAttributes(RpcCall& call, XdrWriter& reply)
 
 void NfsProgram::access(RpcCall& call, XdrWriter& reply)
 {
+    auto lock = treeLock->use();
     const auto file = fileArgument(call);
     const uint32_t wanted = call.arguments.u32();
 
@@ -338,7 +348,12 @@ void NfsProgram::access(RpcCall& call, XdrWriter& reply)
 
     // The closest thing to open() in NFS v3
     if (auto* const growing = dynamic_cast<GrowingFile*>(file.node.get()); growing && (wanted & AccessRead))
+    {
         growing->open();
+        lock.unlock();
+        growing->waitForData();
+        lock = treeLock->use();
+    }
 
     writePostAttributes(call, reply, file);
     reply.u32(wanted & granted);

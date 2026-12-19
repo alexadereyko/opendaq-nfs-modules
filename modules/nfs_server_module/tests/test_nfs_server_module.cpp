@@ -169,7 +169,7 @@ protected:
     }
 
     const std::string channel = "/Dev/RefDev0/IO/AI/RefCh0/";
-    std::shared_ptr<SampleLogs> logs = std::make_shared<SampleLogs>([](const std::string&) {});
+    std::shared_ptr<SampleLogs> logs = std::make_shared<SampleLogs>(std::make_shared<nfs::TreeLock>(), [](const std::string&) {});
     InstancePtr instance;
     nfs::NodePtr root;
 };

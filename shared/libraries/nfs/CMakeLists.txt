@@ -9,6 +9,7 @@ add_library(${LIB_NAME} STATIC
     include/nfs/inode_table.h
     include/nfs/mount_program.h
     include/nfs/nfs_program.h
+    include/nfs/tree_lock.h
     src/vfs.cpp
     src/xdr.cpp
     src/rpc_server.cpp

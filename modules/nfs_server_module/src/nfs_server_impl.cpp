@@ -20,10 +20,11 @@ NfsServerImpl::NfsServerImpl(const DevicePtr& rootDevice, const PropertyObjectPt
     const auto loggerComponent = context.getLogger().getOrAddComponent("NfsServer");
     const auto log = [loggerComponent](const std::string& message) { LOG_W("{}", message); };
 
-    sampleLogs = std::make_shared<SampleLogs>(log);
+    const auto treeLock = std::make_shared<nfs::TreeLock>();
+    sampleLogs = std::make_shared<SampleLogs>(treeLock, log);
     const auto inodes = std::make_shared<nfs::InodeTable>();
     const auto mount = std::make_shared<nfs::MountProgram>(inodes);
-    const auto program = std::make_shared<nfs::NfsProgram>(createRootDirectory(rootDevice, sampleLogs), inodes, log);
+    const auto program = std::make_shared<nfs::NfsProgram>(createRootDirectory(rootDevice, sampleLogs), inodes, treeLock, log);
 
     rpcServer = std::make_unique<nfs::RpcServer>(log);
     rpcServer->addProgram(mount->Number, mount->Version, [mount](nfs::RpcCall& call) { return mount->call(call); });

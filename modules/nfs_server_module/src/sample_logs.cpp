@@ -18,8 +18,9 @@ static int64_t nowNs()
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
-SampleLogs::SampleLogs(Log log)
-    : log(std::move(log))
+SampleLogs::SampleLogs(std::shared_ptr<nfs::TreeLock> treeLock, Log log)
+    : treeLock(std::move(treeLock))
+    , log(std::move(log))
     , createdNs(nowNs())
     , thread(&SampleLogs::collect, this)
 {
@@ -55,22 +56,22 @@ SampleLogs::EntryPtr SampleLogs::findUsed(const std::string& key)
 void SampleLogs::open(const std::string& key, const SourceFactory& createSource)
 {
     std::unique_lock lock(mutex);
-    auto entry = findUsed(key);
-    if (!entry)
-    {
-        if (stopping || entries.size() >= MaxLogs)
-            throw nfs::FsError(EIO, "Too many signals are being read");
-        lock.unlock();
-        auto source = createSource();  // calls openDAQ, so without the lock
-        lock.lock();
-        entry = findUsed(key);
-        if (!entry)
-        {
-            entry = std::make_shared<Entry>(Entry{std::move(source), {}, nowNs(), std::chrono::steady_clock::now()});
-            entries[key] = entry;
-        }
-    }
-    changed.wait_for(lock, FirstSamplesTimeout, [&] { return stopping || !entry->text.empty(); });
+    if (findUsed(key))
+        return;
+    if (stopping || entries.size() >= MaxLogs)
+        throw nfs::FsError(EIO, "Too many signals are being read");
+    lock.unlock();
+    auto source = createSource();  // calls openDAQ, so without the mutex
+    lock.lock();
+    if (!findUsed(key))
+        entries[key] = std::make_shared<Entry>(Entry{std::move(source), {}, nowNs(), std::chrono::steady_clock::now()});
+}
+
+void SampleLogs::waitForData(const std::string& key)
+{
+    std::unique_lock lock(mutex);
+    if (const auto entry = findUsed(key))
+        changed.wait_for(lock, FirstSamplesTimeout, [&] { return stopping || !entry->text.empty(); });
 }
 
 nfs::GrowingFile::State SampleLogs::state(const std::string& key)
@@ -103,7 +104,11 @@ void SampleLogs::collect()
         }
 
         lock.unlock();
-        idle.clear();
+        if (!idle.empty())
+        {
+            const auto use = treeLock->use();  // disconnects from the signals
+            idle.clear();
+        }
         std::vector<std::string> texts(active.size());
         for (size_t i = 0; i < active.size(); ++i)
         {
@@ -145,6 +150,11 @@ SampleFile::SampleFile(std::string name, std::shared_ptr<SampleLogs> logs, std::
 void SampleFile::open()
 {
     logs->open(key, createSource);
+}
+
+void SampleFile::waitForData()
+{
+    logs->waitForData(key);
 }
 
 nfs::GrowingFile::State SampleFile::state()
