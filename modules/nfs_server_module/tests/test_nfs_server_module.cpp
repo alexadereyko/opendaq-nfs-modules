@@ -3,8 +3,10 @@
 #include <nfs_server_module/signal_source.h>
 #include <nfs_server_module/text_format.h>
 #include <opendaq/opendaq.h>
+#include <atomic>
 #include <cerrno>
 #include <cmath>
+#include <thread>
 
 using namespace daq;
 using namespace daq::modules::nfs_server_module;
@@ -233,4 +235,57 @@ TEST_F(TreeTest, RequestsFailOnceTheDeviceIsGone)
 {
     instance.release();
     EXPECT_EQ(errorOf([&] { at<nfs::Directory>("/Dev"); }), ESTALE);
+}
+
+TEST_F(TreeTest, FollowsTheNumberOfChannels)
+{
+    at<nfs::TextFile>("/Dev/RefDev0/props/NumberOfChannels")->write("3");
+    EXPECT_NO_THROW(at<nfs::Directory>("/Dev/RefDev0/IO/AI/RefCh2"));
+    at<nfs::TextFile>("/Dev/RefDev0/props/NumberOfChannels")->write("1");
+    EXPECT_EQ(errorOf([&] { at<nfs::Directory>("/Dev/RefDev0/IO/AI/RefCh2"); }), ENOENT);
+}
+
+// The application owns the devices and does not know about the requests in progress
+TEST_F(TreeTest, SurvivesDevicesRemovedWhileTheyAreRead)
+{
+    std::atomic<bool> done = false;
+    std::atomic<size_t> reads = 0;
+    const auto readAll = [&] {
+        while (!done)
+        {
+            for (const std::string path : {"Sig/AI0/data.csv", "Sig/AI0/last", "Sig/AI0/descriptor.json", "props/Waveform"})
+            {
+                try
+                {
+                    const auto node = nfs::resolve(root, channel + path);
+                    if (const auto samples = std::dynamic_pointer_cast<nfs::GrowingFile>(node))
+                    {
+                        samples->open();
+                        samples->read(0, 4096);
+                    }
+                    else if (const auto text = std::dynamic_pointer_cast<nfs::TextFile>(node))
+                        text->content();
+                    ++reads;
+                }
+                catch (const std::exception&)
+                {
+                    // The component is gone
+                }
+            }
+        }
+    };
+
+    std::vector<std::thread> clients;
+    for (int i = 0; i < 4; ++i)
+        clients.emplace_back(readAll);
+    for (int i = 0; i < 20; ++i)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        instance.removeDevice(instance.getDevices()[0]);
+        instance.addDevice("daqref://device0");
+    }
+    done = true;
+    for (auto& client : clients)
+        client.join();
+    EXPECT_GT(reads, 100u);
 }
