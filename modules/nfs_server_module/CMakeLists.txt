@@ -1,0 +1,8 @@
+opendaq_set_cmake_folder_context(TARGET_FOLDER_NAME)
+project(NfsServerModule VERSION ${${REPO_OPTION_PREFIX}_VERSION} LANGUAGES CXX)
+
+add_subdirectory(src)
+
+if (${REPO_OPTION_PREFIX}_ENABLE_TESTS)
+    add_subdirectory(tests)
+endif()

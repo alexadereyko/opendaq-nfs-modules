@@ -1,0 +1,10 @@
+set(CMAKE_FOLDER "cmake")
+
+include(FetchContent)
+FetchContent_Declare(
+    opendaq-cmake-utils
+    GIT_REPOSITORY  https://github.com/openDAQ/opendaq-cmake-utils.git
+    GIT_TAG         v1.1.5
+    GIT_PROGRESS    ON
+)
+FetchContent_MakeAvailable(opendaq-cmake-utils)
