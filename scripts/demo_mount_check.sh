@@ -4,7 +4,7 @@ build=${1:-release}; port=20491; dir=/mnt/nfs-demo; failed=0
 /build/$build/bin/nfs_demo_server $port & server=$!
 trap 'umount -l $dir 2>/dev/null; kill $server 2>/dev/null' EXIT
 sleep 0.5; mkdir -p $dir
-timeout 15 mount -t nfs -o vers=3,proto=tcp,port=$port,mountport=$port,mountproto=tcp,nolock,soft,timeo=50,retrans=1,actimeo=0 127.0.0.1:/ $dir || exit 1
+timeout 15 mount -t nfs -o vers=3,proto=tcp,port=$port,mountport=$port,mountproto=tcp,nolock,soft,timeo=50,retrans=1,actimeo=0,sync 127.0.0.1:/ $dir || exit 1
 check() { local got; got=$(timeout 10 bash -c "$2" 2>&1); if [[ "$got" == $3 ]]; then echo "ok    $1"; else echo "FAIL  $1: got '${got:0:200}', expected '$3'"; failed=1; fi; }
 cd $dir || exit 1
 check "read" 'cat value' 'Sine'

@@ -6,9 +6,19 @@ add_library(${LIB_NAME} SHARED
     ${HEADERS_DIR}/module_dll.h
     ${HEADERS_DIR}/nfs_server_module_impl.h
     ${HEADERS_DIR}/nfs_server_impl.h
+    ${HEADERS_DIR}/component_nodes.h
+    ${HEADERS_DIR}/property_nodes.h
+    ${HEADERS_DIR}/sample_logs.h
+    ${HEADERS_DIR}/signal_source.h
+    ${HEADERS_DIR}/text_format.h
     module_dll.cpp
     nfs_server_module_impl.cpp
     nfs_server_impl.cpp
+    component_nodes.cpp
+    property_nodes.cpp
+    sample_logs.cpp
+    signal_source.cpp
+    text_format.cpp
 )
 add_library(daq::${LIB_NAME} ALIAS ${LIB_NAME})
 

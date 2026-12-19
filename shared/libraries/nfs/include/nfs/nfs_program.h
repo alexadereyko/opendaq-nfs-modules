@@ -5,6 +5,7 @@
 #include <nfs/inode_table.h>
 #include <nfs/rpc_server.h>
 #include <nfs/vfs.h>
+#include <atomic>
 
 namespace daq::nfs
 {
@@ -71,6 +72,7 @@ private:
     const NodePtr root;
     const std::shared_ptr<InodeTable> inodes;
     const RpcServer::Log log;
+    std::atomic<uint64_t> revision{0};  // of the tree: a change through this server may affect any file
 };
 
 }

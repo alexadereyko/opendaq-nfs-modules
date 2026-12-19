@@ -27,7 +27,7 @@ InodePtr InodeTable::byPath(const std::string& path)
     auto& inode = inodesByPath[path];
     if (!inode)
     {
-        inode = std::shared_ptr<Inode>(new Inode{nextId++, path, {}, {}, {}, 0, {}});
+        inode = std::shared_ptr<Inode>(new Inode{nextId++, path, {}, {}, {}, 0, 0, {}});
         inodesById[inode->id] = inode;
     }
     return inode;

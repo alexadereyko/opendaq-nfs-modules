@@ -1,3 +1,4 @@
+#include <nfs_server_module/component_nodes.h>
 #include <nfs_server_module/nfs_server_impl.h>
 
 #include <nfs/mount_program.h>
@@ -13,29 +14,16 @@ BEGIN_NAMESPACE_OPENDAQ_NFS_SERVER_MODULE
 
 static constexpr const char* TypeId = "OpenDAQNFS";
 
-namespace
-{
-class EmptyDirectory : public nfs::Directory
-{
-public:
-    using Directory::Directory;
-
-    std::vector<nfs::NodePtr> children() override
-    {
-        return {};
-    }
-};
-}
-
 NfsServerImpl::NfsServerImpl(const DevicePtr& rootDevice, const PropertyObjectPtr& config, const ContextPtr& context)
     : Server(createType(context), config, rootDevice, context)
 {
     const auto loggerComponent = context.getLogger().getOrAddComponent("NfsServer");
     const auto log = [loggerComponent](const std::string& message) { LOG_W("{}", message); };
 
+    sampleLogs = std::make_shared<SampleLogs>(log);
     const auto inodes = std::make_shared<nfs::InodeTable>();
     const auto mount = std::make_shared<nfs::MountProgram>(inodes);
-    const auto program = std::make_shared<nfs::NfsProgram>(std::make_shared<EmptyDirectory>(""), inodes, log);
+    const auto program = std::make_shared<nfs::NfsProgram>(createRootDirectory(rootDevice, sampleLogs), inodes, log);
 
     rpcServer = std::make_unique<nfs::RpcServer>(log);
     rpcServer->addProgram(mount->Number, mount->Version, [mount](nfs::RpcCall& call) { return mount->call(call); });
@@ -50,11 +38,13 @@ NfsServerImpl::NfsServerImpl(const DevicePtr& rootDevice, const PropertyObjectPt
 NfsServerImpl::~NfsServerImpl()
 {
     rpcServer->stop();
+    sampleLogs->stop();
 }
 
 void NfsServerImpl::onStopServer()
 {
     rpcServer->stop();
+    sampleLogs->stop();
 }
 
 PropertyObjectPtr NfsServerImpl::createDefaultConfig(const ContextPtr& context)

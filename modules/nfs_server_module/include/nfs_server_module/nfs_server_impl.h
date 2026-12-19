@@ -1,6 +1,7 @@
 #pragma once
 #include <nfs/rpc_server.h>
 #include <nfs_server_module/common.h>
+#include <nfs_server_module/sample_logs.h>
 #include <opendaq/device_ptr.h>
 #include <opendaq/server_impl.h>
 
@@ -22,6 +23,7 @@ protected:
     void onStopServer() override;
 
 private:
+    std::shared_ptr<SampleLogs> sampleLogs;
     std::unique_ptr<nfs::RpcServer> rpcServer;
 };
 

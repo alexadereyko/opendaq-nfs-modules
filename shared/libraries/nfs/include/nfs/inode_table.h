@@ -23,6 +23,7 @@ struct Inode
     std::mutex mutex;  // guards the rest
     std::string content;  // of a text file, or the names in a directory
     std::chrono::steady_clock::time_point readAt{};
+    uint64_t revision = 0;  // of the tree when `content` was read
     int64_t changedNs = 0;  // mtime: moves when `content` does, which makes clients drop their cache
     std::string pendingWrite;
 };

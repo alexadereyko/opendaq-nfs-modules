@@ -43,3 +43,7 @@ endif()
 
 add_subdirectory(shared/libraries/nfs)
 add_subdirectory(modules/nfs_server_module)
+
+if (PROJECT_IS_TOP_LEVEL)
+    add_subdirectory(examples)
+endif()

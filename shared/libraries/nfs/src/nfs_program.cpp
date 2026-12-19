@@ -231,8 +231,12 @@ NfsProgram::File NfsProgram::child(const File& parent, const std::string& name)
 std::string NfsProgram::textOf(Inode& inode, TextFile& file)
 {
     std::scoped_lock lock(inode.mutex);
-    if (inode.changedNs == 0 || std::chrono::steady_clock::now() - inode.readAt > TextLifetime)
+    const bool isFresh = std::chrono::steady_clock::now() - inode.readAt < TextLifetime && inode.revision == revision;
+    if (inode.changedNs == 0 || !isFresh)
+    {
+        inode.revision = revision;
         remember(inode, file.content());
+    }
     return inode.content;
 }
 
@@ -478,7 +482,7 @@ void NfsProgram::write(RpcCall& call, XdrWriter& reply)
         pending.resize(offset);
         pending.append(data);
         text.write(pending);
-        file.inode->readAt = {};  // the next read shows what the value has become
+        ++revision;
     }
 
     writeChange(call, reply, file);
@@ -511,6 +515,7 @@ void NfsProgram::makeDirectory(RpcCall& call, XdrWriter& reply)
     if (directory.find(name))
         throw FsError(EEXIST, "The directory exists: " + name);
     directory.makeDirectory(name);
+    ++revision;
     replyCreated(call, reply, parent, name);
 }
 
@@ -523,6 +528,7 @@ void NfsProgram::makeSymlink(RpcCall& call, XdrWriter& reply)
     if (directory.find(name))
         throw FsError(EEXIST, "The file exists: " + name);
     directory.makeLink(name, target);
+    ++revision;
     replyCreated(call, reply, parent, name);
 }
 
@@ -540,6 +546,7 @@ void NfsProgram::remove(RpcCall& call, XdrWriter& reply)
     if (dynamic_cast<Directory*>(child(parent, name).node.get()))
         throw FsError(EISDIR, "'" + name + "' is a directory");
     as<Directory>(parent.node, ENOTDIR).removeLink(name);
+    ++revision;
     inodes->forget(childPath(parent.inode->path, name));
     writeChange(call, reply, parent);
 }
@@ -549,6 +556,7 @@ void NfsProgram::removeDirectory(RpcCall& call, XdrWriter& reply)
     const auto [parent, name] = entryArgument(call);
     as<Directory>(child(parent, name).node, ENOTDIR);
     as<Directory>(parent.node, ENOTDIR).removeDirectory(name);
+    ++revision;
     inodes->forget(childPath(parent.inode->path, name));
     writeChange(call, reply, parent);
 }
