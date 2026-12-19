@@ -10,6 +10,7 @@ add_library(${LIB_NAME} SHARED
     ${HEADERS_DIR}/property_nodes.h
     ${HEADERS_DIR}/sample_logs.h
     ${HEADERS_DIR}/signal_source.h
+    ${HEADERS_DIR}/table_source.h
     ${HEADERS_DIR}/text_format.h
     module_dll.cpp
     nfs_server_module_impl.cpp
@@ -18,6 +19,7 @@ add_library(${LIB_NAME} SHARED
     property_nodes.cpp
     sample_logs.cpp
     signal_source.cpp
+    table_source.cpp
     text_format.cpp
 )
 add_library(daq::${LIB_NAME} ALIAS ${LIB_NAME})

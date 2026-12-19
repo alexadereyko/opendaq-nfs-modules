@@ -1,6 +1,7 @@
 #include <nfs_server_module/component_nodes.h>
 #include <nfs_server_module/property_nodes.h>
 #include <nfs_server_module/signal_source.h>
+#include <nfs_server_module/table_source.h>
 #include <nfs_server_module/text_format.h>
 
 #include <coreobjects/property_factory.h>
@@ -388,24 +389,56 @@ public:
     {
         std::vector<nfs::NodePtr> nodes;
         if (const auto folder = component.asPtrOrNull<IFolder>(); folder.assigned())
-            nodes = nodesOf(tree, folder, ownsBlocks(component) ? component : owner);
-        if (!component.getVisibleProperties().empty())
-            nodes.push_back(std::make_shared<PropertiesDirectory>("props", component));
+            nodes = nodesOf(tree, folder, blockOwner());
+        for (auto node : {properties(), table()})
+            if (node)
+                nodes.push_back(std::move(node));
         return nodes;
     }
 
-    // Invisible components are not listed, but links lead to them: domain signals are often invisible
+    // Goes straight to the child, as every path is walked this way. Invisible components are found too, though they are not
+    // listed: links lead to them, since domain signals are often invisible.
     nfs::NodePtr find(const std::string& childName) override
     {
-        if (auto node = Directory::find(childName))
-            return node;
+        if (childName == PropertiesName)
+            return properties();
+        if (childName == TableName)
+            return table();
         const auto folder = component.asPtrOrNull<IFolder>();
         if (!folder.assigned() || !folder.hasItem(childName))
             return nullptr;
-        return nodeOf(tree, folder, folder.getItem(childName), ownsBlocks(component) ? component : owner);
+        return nodeOf(tree, folder, folder.getItem(childName), blockOwner());
     }
 
 private:
+    static constexpr const char* PropertiesName = "props";
+    static constexpr const char* TableName = "data.csv";
+
+    ComponentPtr blockOwner() const
+    {
+        return ownsBlocks(component) ? component : owner;
+    }
+
+    nfs::NodePtr properties() const
+    {
+        if (component.getVisibleProperties().empty())
+            return nullptr;
+        return std::make_shared<PropertiesDirectory>(PropertiesName, component);
+    }
+
+    nfs::NodePtr table() const
+    {
+        const auto device = component.asPtrOrNull<IDevice>();
+        const auto columns = device.assigned() ? TableSource::columnsOf(device) : std::vector<TableSource::Column>();
+        if (columns.empty())
+            return nullptr;
+        // Another set of channels is another table, hence a new log
+        std::string key = toText(device.getGlobalId()) + "/" + TableName;
+        for (const auto& column : columns)
+            key += "\n" + toText(column.signal.getGlobalId());
+        return std::make_shared<SampleFile>(TableName, tree.logs, key, [columns] { return std::make_unique<TableSource>(columns); });
+    }
+
     const Tree tree;
     const ComponentPtr component;
     const ComponentPtr owner;  // the closest device or function block above

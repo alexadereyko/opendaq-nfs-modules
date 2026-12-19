@@ -1,25 +1,27 @@
 #include <gtest/gtest.h>
+#include <nfs_server_module/component_nodes.h>
+#include <nfs_server_module/signal_source.h>
+#include <nfs_server_module/text_format.h>
 #include <opendaq/opendaq.h>
+#include <cerrno>
+#include <cmath>
 
 using namespace daq;
+using namespace daq::modules::nfs_server_module;
 
-class NfsServerModuleTest : public testing::Test
+static InstancePtr createInstance()
 {
-protected:
-    static InstancePtr createInstance()
-    {
-        return InstanceBuilder().addModulePath(CORE_MODULES_DIR).addModulePath(NFS_MODULE_DIR).build();
-    }
+    return InstanceBuilder().addModulePath(CORE_MODULES_DIR).addModulePath(NFS_MODULE_DIR).setGlobalLogLevel(LogLevel::Error).build();
+}
 
-    static PropertyObjectPtr anyPort(const InstancePtr& instance)
-    {
-        auto config = instance.getAvailableServerTypes().get("OpenDAQNFS").createDefaultConfig();
-        config.setPropertyValue("Port", 0);
-        return config;
-    }
-};
+static PropertyObjectPtr anyPort(const InstancePtr& instance)
+{
+    auto config = instance.getAvailableServerTypes().get("OpenDAQNFS").createDefaultConfig();
+    config.setPropertyValue("Port", 0);
+    return config;
+}
 
-TEST_F(NfsServerModuleTest, ServerTypeIsAvailable)
+TEST(NfsServerModuleTest, ServerTypeIsAvailable)
 {
     const auto instance = createInstance();
     ASSERT_TRUE(instance.getAvailableServerTypes().hasKey("OpenDAQNFS"));
@@ -28,7 +30,7 @@ TEST_F(NfsServerModuleTest, ServerTypeIsAvailable)
     EXPECT_EQ(config.getPropertyValue("BindAddress"), "127.0.0.1");
 }
 
-TEST_F(NfsServerModuleTest, ServerIsAddedAndRemoved)
+TEST(NfsServerModuleTest, ServerIsAddedAndRemoved)
 {
     const auto instance = createInstance();
     const auto server = instance.addServer("OpenDAQNFS", anyPort(instance));
@@ -36,4 +38,199 @@ TEST_F(NfsServerModuleTest, ServerIsAddedAndRemoved)
     instance.removeServer(server);
     EXPECT_EQ(instance.getServers().getCount(), 0u);
     instance.addServer("OpenDAQNFS", anyPort(instance));  // destroyed with the instance
+}
+
+TEST(NfsServerModuleTest, BusyPortIsAnError)
+{
+    const auto instance = createInstance();
+    auto config = anyPort(instance);
+    config.setPropertyValue("BindAddress", "203.0.113.1");  // not an address of this machine
+    EXPECT_ANY_THROW(instance.addServer("OpenDAQNFS", config));
+}
+
+TEST(NfsServerModuleTest, WorksNextToTheOtherServers)
+{
+    const auto instance = createInstance();
+    instance.addDevice("daqref://device0");
+    for (const auto* const type : {"OpenDAQNativeStreaming", "OpenDAQOPCUA", "OpenDAQLTStreaming"})
+        EXPECT_NO_THROW(instance.addServer(type, nullptr)) << type;
+    EXPECT_NO_THROW(instance.addServer("OpenDAQNFS", anyPort(instance)));
+}
+
+TEST(TextFormatTest, Time)
+{
+    std::string text;
+    appendTime(text, 1'766'134'934'291'555'840);
+    EXPECT_EQ(text, "2025-12-19T09:02:14.291555840");
+    text.clear();
+    appendTime(text, -1);
+    EXPECT_EQ(text, "1969-12-31T23:59:59.999999999");
+}
+
+TEST(TextFormatTest, Values)
+{
+    EXPECT_EQ(toText(Floating(0.1)), "0.1");
+    EXPECT_EQ(toText(Floating(NAN)), "nan");
+    EXPECT_EQ(toText(Integer(-5)), "-5");
+    EXPECT_EQ(toText(Boolean(true)), "true");
+    EXPECT_EQ(toText(nullptr), "");
+    EXPECT_EQ(toJsonString("a\"b\\c\n"), "\"a\\\"b\\\\c\\u000a\"");
+}
+
+class SignalSourceTest : public testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        time.setDescriptor(DataDescriptorBuilder()
+                               .setSampleType(SampleType::Int64)
+                               .setTickResolution(Ratio(1, 1000))
+                               .setOrigin("2026-01-01T00:00:00Z")
+                               .setUnit(Unit("s", -1, "seconds", "time"))
+                               .setRule(LinearDataRule(10, 0))
+                               .build());
+        signal.setDomainSignal(time);
+    }
+
+    void send(const DataDescriptorPtr& descriptor, SizeT count, const std::vector<int32_t>& values, Int offset)
+    {
+        const auto packet = DataPacketWithDomain(DataPacket(time.getDescriptor(), count, offset), descriptor, count);
+        std::copy(values.begin(), values.end(), static_cast<int32_t*>(packet.getRawData()));
+        signal.sendPacket(packet);
+    }
+
+    const ContextPtr context = NullContext();
+    const SignalConfigPtr time = Signal(context, nullptr, "time");
+    const SignalConfigPtr signal = Signal(context, nullptr, "value");
+};
+
+TEST_F(SignalSourceTest, ScalesAndFollowsDescriptorChanges)
+{
+    const auto scaled = DataDescriptorBuilder()
+                            .setSampleType(SampleType::Float64)
+                            .setPostScaling(LinearScaling(0.5, 1, SampleType::Int32, ScaledSampleType::Float64))
+                            .build();
+    const auto pairs = DataDescriptorBuilder()
+                           .setSampleType(SampleType::Int32)
+                           .setDimensions(List<IDimension>(Dimension(LinearDimensionRule(1, 0, 2))))
+                           .build();
+    signal.setDescriptor(scaled);
+    SignalSource csv(signal, SampleFormat::Csv);
+    SignalSource xy(signal, SampleFormat::Xy);
+    SignalSource raw(signal, SampleFormat::Raw);
+
+    send(scaled, 2, {1, 2}, 100);
+    signal.setDescriptor(pairs);
+    send(pairs, 1, {7, 8}, 120);
+
+    std::string text;
+    csv.readInto(text);
+    EXPECT_EQ(text, "2026-01-01T00:00:00.100000000,1.5\n2026-01-01T00:00:00.110000000,2\n2026-01-01T00:00:00.120000000,7,8\n");
+    text.clear();
+    xy.readInto(text);
+    EXPECT_EQ(text, "0 1.5\n0.01 2\n0.02 7 8\n");
+    text.clear();
+    raw.readInto(text);
+    EXPECT_EQ(text.size(), 4 * sizeof(double));
+}
+
+class TreeTest : public testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        instance = createInstance();
+        instance.addDevice("daqref://device0");
+        root = createRootDirectory(instance.getRootDevice(), logs);
+    }
+
+    void TearDown() override
+    {
+        logs->stop();
+    }
+
+    template <typename T>
+    std::shared_ptr<T> at(const std::string& path)
+    {
+        return std::dynamic_pointer_cast<T>(nfs::resolve(root, path));
+    }
+
+    static int errorOf(const std::function<void()>& action)
+    {
+        try
+        {
+            action();
+        }
+        catch (const nfs::FsError& e)
+        {
+            return e.code;
+        }
+        return 0;
+    }
+
+    const std::string channel = "/Dev/RefDev0/IO/AI/RefCh0/";
+    std::shared_ptr<SampleLogs> logs = std::make_shared<SampleLogs>([](const std::string&) {});
+    InstancePtr instance;
+    nfs::NodePtr root;
+};
+
+TEST_F(TreeTest, EveryListedNodeIsFoundByItsPath)
+{
+    size_t count = 0;
+    const std::function<void(const std::string&, const nfs::NodePtr&)> visit = [&](const std::string& path, const nfs::NodePtr& node) {
+        ++count;
+        EXPECT_NO_THROW(nfs::resolve(root, path)) << path;
+        if (const auto text = std::dynamic_pointer_cast<nfs::TextFile>(node))
+            EXPECT_NO_THROW(text->content()) << path;
+        if (const auto directory = std::dynamic_pointer_cast<nfs::Directory>(node))
+            for (const auto& child : directory->children())
+                visit(path + "/" + child->name, child);
+    };
+    visit("", root);
+    EXPECT_GT(count, 50u);  // the walk did go into the device
+}
+
+TEST_F(TreeTest, WritesProperties)
+{
+    at<nfs::TextFile>(channel + "props/Waveform")->write("Rect\n");
+    EXPECT_EQ(at<nfs::TextFile>(channel + "props/Waveform")->content(), "Rect\n");
+    at<nfs::TextFile>(channel + "props/Waveform")->write("0");
+    EXPECT_EQ(at<nfs::TextFile>(channel + "props/Waveform")->content(), "Sine\n");
+
+    EXPECT_EQ(errorOf([&] { at<nfs::TextFile>(channel + "props/Waveform")->write("Nonsense"); }), EINVAL);
+    EXPECT_EQ(errorOf([&] { at<nfs::TextFile>(channel + "props/Amplitude")->write("1.5x"); }), EINVAL);
+
+    at<nfs::TextFile>(channel + "props/Amplitude")->write("1e9");  // the core limits the value instead of refusing it
+    EXPECT_EQ(at<nfs::TextFile>(channel + "props/Amplitude")->content(), "10\n");
+    EXPECT_FALSE(at<nfs::TextFile>(channel + "props/TestReadOnly")->isWritable());
+}
+
+TEST_F(TreeTest, BuildsAProcessingGraph)
+{
+    at<nfs::Directory>("/FB")->makeDirectory("RefFBModuleStatistics_1a");
+    const auto ports = at<nfs::Directory>("/FB/RefFBModuleStatistics_1a/IP");
+    const std::string port = instance.getFunctionBlocks()[0].getInputPorts()[0].getLocalId();
+
+    for (const std::string& target : {std::string("/mnt/some where") + channel + "Sig/AI0", "../../.." + channel + "Sig/AI0"})
+    {
+        ports->makeLink(port, target);
+        const auto link = std::dynamic_pointer_cast<nfs::Link>(ports->find(port));
+        ASSERT_TRUE(link);
+        EXPECT_EQ(link->target, "../../.." + channel + "Sig/AI0");
+        ports->removeLink(port);
+        EXPECT_FALSE(ports->find(port));
+    }
+    EXPECT_EQ(errorOf([&] { ports->makeLink(port, "/etc/passwd"); }), EINVAL);
+    EXPECT_EQ(errorOf([&] { ports->makeLink(port, ""); }), EINVAL);
+    EXPECT_EQ(errorOf([&] { ports->makeLink("nothing", channel + "Sig/AI0"); }), ENOENT);
+    EXPECT_EQ(errorOf([&] { at<nfs::Directory>("/FB")->makeDirectory("Nonsense"); }), EINVAL);
+
+    at<nfs::Directory>("/FB")->removeDirectory("RefFBModuleStatistics_1a");
+    EXPECT_TRUE(instance.getFunctionBlocks().empty());
+}
+
+TEST_F(TreeTest, RequestsFailOnceTheDeviceIsGone)
+{
+    instance.release();
+    EXPECT_EQ(errorOf([&] { at<nfs::Directory>("/Dev"); }), ESTALE);
 }

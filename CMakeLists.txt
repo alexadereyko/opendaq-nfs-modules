@@ -25,7 +25,8 @@ opendaq_common_compile_targets_settings()
 opendaq_setup_compiler_flags(${REPO_OPTION_PREFIX})
 
 if (${REPO_OPTION_PREFIX}_SANITIZER)
-    add_compile_options(-fsanitize=${${REPO_OPTION_PREFIX}_SANITIZER} -fno-omit-frame-pointer -g)
+    # With -O2 -g the debug information of one openDAQ source takes GCC minutes, hence the last three options
+    add_compile_options(-fsanitize=${${REPO_OPTION_PREFIX}_SANITIZER} -fno-omit-frame-pointer -O1 -g1 -fno-var-tracking)
     add_link_options(-fsanitize=${${REPO_OPTION_PREFIX}_SANITIZER})
 endif()
 
