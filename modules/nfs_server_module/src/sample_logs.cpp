@@ -10,7 +10,7 @@ using namespace std::chrono_literals;
 static constexpr size_t MaxSize = 64 << 20;
 static constexpr size_t MaxLogs = 32;
 static constexpr auto PollInterval = 10ms;
-static constexpr auto FirstSamplesTimeout = 1s;
+static constexpr auto FirstSamplesTimeout = 200ms;  // macOS with `soft` gives a request up after about 400 ms
 static constexpr auto IdleTimeout = 30s;
 
 static int64_t nowNs()
@@ -64,7 +64,7 @@ void SampleLogs::open(const std::string& key, const SourceFactory& createSource)
     auto source = createSource();  // calls openDAQ, so without the mutex
     lock.lock();
     if (!findUsed(key))
-        entries[key] = std::make_shared<Entry>(Entry{std::move(source), {}, nowNs(), std::chrono::steady_clock::now()});
+        entries[key] = std::make_shared<Entry>(Entry{createSource, std::move(source), {}, nowNs(), std::chrono::steady_clock::now()});
 }
 
 void SampleLogs::waitForData(const std::string& key)

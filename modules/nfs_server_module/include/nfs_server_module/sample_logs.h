@@ -46,6 +46,7 @@ public:
 private:
     struct Entry
     {
+        SourceFactory createSource;            // keeps the signals alive, so their addresses in the key stay unique
         std::unique_ptr<SampleSource> source;  // used by the collecting thread only
         std::string text;
         int64_t changedNs;

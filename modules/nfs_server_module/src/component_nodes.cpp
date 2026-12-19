@@ -88,6 +88,13 @@ bool ownsBlocks(const ComponentPtr& component)
     throw nfs::FsError(denied ? EACCES : EINVAL, what + ": " + error.what());
 }
 
+// Identifies the signal in the key of a log. The path alone would not do: a block that was removed and added again has the
+// same path, but its old signal is dead.
+std::string keyOf(const SignalPtr& signal)
+{
+    return toText(signal.getGlobalId()) + "@" + std::to_string(reinterpret_cast<uintptr_t>(signal.getObject()));
+}
+
 // --- signals ---
 
 std::string describeSignal(const SignalPtr& signal)
@@ -153,7 +160,7 @@ public:
 private:
     nfs::NodePtr samples(const std::string& fileName, SampleFormat format) const
     {
-        return std::make_shared<SampleFile>(fileName, tree.logs, signal.getGlobalId().toStdString() + "/" + fileName, [signal = signal, format] {
+        return std::make_shared<SampleFile>(fileName, tree.logs, keyOf(signal) + "/" + fileName, [signal = signal, format] {
             return std::make_unique<SignalSource>(signal, format);
         });
     }
@@ -435,7 +442,7 @@ private:
         // Another set of channels is another table, hence a new log
         std::string key = toText(device.getGlobalId()) + "/" + TableName;
         for (const auto& column : columns)
-            key += "\n" + toText(column.signal.getGlobalId());
+            key += "\n" + keyOf(column.signal);
         return std::make_shared<SampleFile>(TableName, tree.logs, key, [columns] { return std::make_unique<TableSource>(columns); });
     }
 

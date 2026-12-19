@@ -237,6 +237,37 @@ TEST_F(TreeTest, RequestsFailOnceTheDeviceIsGone)
     EXPECT_EQ(errorOf([&] { at<nfs::Directory>("/Dev"); }), ESTALE);
 }
 
+TEST_F(TreeTest, ARecreatedBlockStartsANewLog)
+{
+    const std::string block = "RefFBModuleStatistics";
+    const auto openSamples = [&] {
+        at<nfs::Directory>("/FB")->makeDirectory(block);
+        const std::string port = instance.getFunctionBlocks()[0].getInputPorts()[0].getLocalId();
+        at<nfs::Directory>("/FB/" + block + "/IP")->makeLink(port, channel + "Sig/AI0");
+        const std::string signal = instance.getFunctionBlocks()[0].getSignals()[0].getLocalId();
+        std::shared_ptr<nfs::GrowingFile> file;
+        for (int i = 0; i < 100 && !file; ++i)  // the file appears with the descriptor
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            if (const auto node = at<nfs::Directory>("/FB/" + block + "/Sig/" + signal)->find("data.csv"))
+                file = std::dynamic_pointer_cast<nfs::GrowingFile>(node);
+        }
+        return file;
+    };
+
+    const auto first = openSamples();
+    ASSERT_TRUE(first);
+    first->open();
+    for (int i = 0; i < 100 && first->state().size == 0; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT_GT(first->state().size, 0u);
+
+    at<nfs::Directory>("/FB")->removeDirectory(block);
+    const auto second = openSamples();
+    ASSERT_TRUE(second);
+    EXPECT_EQ(second->state().size, 0u);
+}
+
 TEST_F(TreeTest, FollowsTheNumberOfChannels)
 {
     at<nfs::TextFile>("/Dev/RefDev0/props/NumberOfChannels")->write("3");
