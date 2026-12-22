@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cerrno>
 #include <cmath>
+#include <fstream>
 #include <thread>
 
 using namespace daq;
@@ -280,6 +281,26 @@ TEST_F(TreeTest, AddsComponentsFromDrafts)
     EXPECT_FALSE(at<nfs::Directory>("/")->find("ConnectionString"));
     devices->removeDirectory("sim");
     EXPECT_EQ(instance.getDevices().getCount(), 1u);
+}
+
+TEST_F(TreeTest, ShowsTheLogsOfADevice)
+{
+    EXPECT_TRUE(at<nfs::Directory>("/Dev/RefDev0/Logs")->children().empty());
+    EXPECT_FALSE(at<nfs::Directory>("/")->find("Logs") == nullptr);  // the root is a device too
+
+    // The reference device only gives a file that someone else writes, the log of the instance for example
+    const std::string path = testing::TempDir() + "nfs_device.log";
+    std::ofstream(path, std::ios::binary) << "first line\nsecond line\n";
+    auto config = instance.getAvailableDeviceTypes().get("daqref").createDefaultConfig();
+    config.setPropertyValue("LocalId", "logging");
+    config.setPropertyValue("EnableLogging", true);
+    config.setPropertyValue("LoggingPath", path);
+    instance.addDevice("daqref://device1", config);
+
+    const auto logs = at<nfs::Directory>("/Dev/logging/Logs")->children();
+    ASSERT_EQ(logs.size(), 1u);
+    EXPECT_EQ(logs[0]->name, "nfs_device.log");
+    EXPECT_EQ(std::dynamic_pointer_cast<nfs::TextFile>(logs[0])->content(), "first line\nsecond line\n");
 }
 
 TEST_F(TreeTest, RequestsFailOnceTheDeviceIsGone)

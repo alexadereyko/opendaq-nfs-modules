@@ -344,6 +344,50 @@ private:
     const InputPortPtr port;
 };
 
+// --- device logs ---
+
+// A log file of a device, as the device gives it: the files are on the machine of the device, remote ones too
+class LogFile final : public nfs::TextFile
+{
+public:
+    LogFile(std::string name, DevicePtr device, StringPtr id)
+        : TextFile(std::move(name))
+        , device(std::move(device))
+        , id(std::move(id))
+    {
+    }
+
+    std::string content() override
+    {
+        return toText(device.getLog(id, -1, 0));
+    }
+
+private:
+    const DevicePtr device;
+    const StringPtr id;
+};
+
+class LogsDirectory final : public nfs::Directory
+{
+public:
+    explicit LogsDirectory(DevicePtr device)
+        : Directory("Logs")
+        , device(std::move(device))
+    {
+    }
+
+    std::vector<nfs::NodePtr> children() override
+    {
+        std::vector<nfs::NodePtr> nodes;
+        for (const auto& info : device.getLogFileInfos())
+            nodes.push_back(std::make_shared<LogFile>(toText(info.getName()), device, info.getId()));
+        return nodes;
+    }
+
+private:
+    const DevicePtr device;
+};
+
 // --- components ---
 
 nfs::NodePtr nodeOf(const Tree& tree, const FolderPtr& folder, const ComponentPtr& item, const ComponentPtr& owner);
@@ -604,6 +648,9 @@ private:
                     text += id + "\n";
                 return text;
             }));
+        // Always there: asking whether a remote device has logs would take a request over the network for every listing
+        if (const auto device = component.asPtrOrNull<IDevice>(); device.assigned())
+            nodes.push_back(std::make_shared<LogsDirectory>(device));
         return nodes;
     }
 

@@ -11,12 +11,14 @@
  *   <device or block>/AvailableFunctionBlockTypes
  *   <block>/FunctionBlockType                link to the type ID the block was made from
  *   <device>/ConnectionString                link to the connection string of the device
+ *   <device>/Logs/<name>                     the log files the device gives, read-only
  *
  * A component is added in two steps, since a link in reply to SYMLINK must be a link: `mkdir FB/<id>` makes a draft that only
  * the server knows, `ln -s <type ID> FB/<id>/FunctionBlockType` adds the block. In `Dev/` the link is
  * `ConnectionString` and points to a connection string. `rmdir` removes the component or the draft.
  *
- * Two names are made up: `props`, since a property may be called like a child component, and
+ * Three names are made up: `props`, since a property may be called like a child component, `Logs`, since openDAQ has no
+ * folder for log files, and
  *
  *   <signal>/data.csv                        the samples, see SampleLogs
  */

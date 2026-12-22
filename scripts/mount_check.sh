@@ -1,17 +1,19 @@
 #!/bin/bash
 # The module against the kernel NFS client: the reference device is read, configured and rewired with shell commands
 build=${1:-release}; port=${2:-20490}; dir=/mnt/daq-$port; log=/tmp/nfs_server_app-$port.log; failed=0
-/build/$build/bin/nfs_server_app $port > $log 2>&1 & server=$!
-trap 'umount -l $dir 2>/dev/null; kill $server 2>/dev/null; wait $server 2>/dev/null' EXIT
+# The server runs in a directory of its own: relative paths such as the log of the reference device end up there
+work=$(mktemp -d)
+(cd $work && exec /build/$build/bin/nfs_server_app $port) > $log 2>&1 & server=$!
+trap 'umount -l $dir 2>/dev/null; kill $server 2>/dev/null; wait $server 2>/dev/null; rm -rf $work' EXIT
 for _ in $(seq 100); do grep -q ready $log && break; sleep 0.1; done
 mkdir -p $dir
 timeout 15 mount -t nfs -o vers=3,proto=tcp,port=$port,mountport=$port,mountproto=tcp,nolock,soft,timeo=50,retrans=1,actimeo=0,sync 127.0.0.1:/ $dir || { cat $log; exit 1; }
 # The Rust tail of Ubuntu 26.04 waits for inotify events, which NFS does not have, so GNU tail is used
 export TAIL=$(command -v gnutail || echo tail)
-export SCRIPTS=$(dirname "$(realpath "$0")") D=$dir AI=$dir/Dev/RefDev0/IO/AI CH=$dir/Dev/RefDev0/IO/AI/RefCh0
+export SCRIPTS=$(dirname "$(realpath "$0")") WORK=$work D=$dir AI=$dir/Dev/RefDev0/IO/AI CH=$dir/Dev/RefDev0/IO/AI/RefCh0
 check() { local got; got=$(timeout 15 bash -c "$2" 2>&1); if [[ "$got" == $3 ]]; then echo "ok    $1"; else echo "FAIL  $1: got '${got:0:300}', expected '$3'"; failed=1; fi; }
 
-check "tree" 'ls $D' $'Active\nAvailableFunctionBlockTypes\nDescription\nDev\nFB\nIO\nName*'
+check "tree" 'ls $D' $'Active\nAvailableFunctionBlockTypes\nDescription\nDev\nFB\nIO\nLogs\nName*'
 check "whole tree is readable" 'find $D -type f ! -name data.csv -exec cat {} + > /dev/null && echo fine' 'fine'
 check "a signal" 'ls $CH/Sig/AI0' $'Active\nDescription\nDescriptor\nDomainSignal\nLastValue\nName\ndata.csv'
 check "property" 'cat $CH/props/Waveform' 'Sine'
@@ -52,6 +54,9 @@ check "the sum is right in every row" 'echo 20 > $AI/RefCh1/props/Frequency; sle
 check "another rate is reported" 'echo false > $AI/RefCh1/props/UseGlobalSampleRate; echo 500 > $AI/RefCh1/props/SampleRate; sleep 2; cat $SUM/Status' '*Warning: SumPort_2:*rate differs*'
 check "the block recovers" 'echo true > $AI/RefCh1/props/UseGlobalSampleRate; sleep 3; cat $SUM/Status' 'ComponentStatus: Ok'
 check "remove the sum" 'rmdir $SUM && ls $D/FB' ''
+check "no logs until logging is on" 'ls $D/Dev/RefDev0/Logs | wc -l' '0'
+check "the log of a device" 'printf "one\ntwo\n" > $WORK/ref_device_simulator.log; echo true > $D/Dev/RefDev0/props/EnableLogging; ls $D/Dev/RefDev0/Logs; tail -n 1 $D/Dev/RefDev0/Logs/ref_device_simulator.log' $'ref_device_simulator.log\ntwo'
+check "logs are read-only" 'echo x > $D/Dev/RefDev0/Logs/ref_device_simulator.log' '*ermission denied*'
 check "add a device" 'mkdir $D/Dev/sim && ln -s daqref://device1 $D/Dev/sim/ConnectionString && ls $D/Dev && readlink $D/Dev/sim/ConnectionString' $'RefDev0\nsim\ndaqref://device1'
 check "remove a device" 'rmdir $D/Dev/sim && ls $D/Dev' 'RefDev0'
 timeout 10 umount $dir || failed=1
