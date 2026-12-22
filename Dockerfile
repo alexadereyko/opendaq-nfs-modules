@@ -18,6 +18,12 @@ ARG CORE=102785b
 COPY downloads/core-${CORE}/ /tmp/core/
 RUN apt-get update && apt-get install -y /tmp/core/*.deb && rm -rf /tmp/core /var/lib/apt/lists/*
 
+# The Python package of the same core, for scripts/simulator.py: downloads/wheels-<sha>/*.whl from the same run
+COPY downloads/wheels-${CORE}/ /tmp/wheels/
+RUN python3 -m venv /opt/pyopendaq \
+    && /opt/pyopendaq/bin/pip install --no-cache-dir /tmp/wheels/*-cp$(python3 -c 'import sys; print(f"{sys.version_info.major}{sys.version_info.minor}")')-*.whl \
+    && rm -rf /tmp/wheels
+
 ENV CMAKE_PREFIX_PATH=/opt/opendaq \
     CMAKE_C_COMPILER_LAUNCHER=ccache \
     CMAKE_CXX_COMPILER_LAUNCHER=ccache \
