@@ -2,15 +2,17 @@
 # The module against the kernel NFS client: the reference device is read, configured and rewired with shell commands
 build=${1:-release}; port=${2:-20490}; dir=/mnt/daq-$port; log=/tmp/nfs_server_app-$port.log; failed=0
 # The server runs in a directory of its own: relative paths such as the log of the reference device end up there
-work=$(mktemp -d)
+work=$(mktemp -d) remote=$(mktemp -d) native=$((7420 + port - 20490))
 (cd $work && exec /build/$build/bin/nfs_server_app $port) > $log 2>&1 & server=$!
-trap 'umount -l $dir 2>/dev/null; kill $server 2>/dev/null; wait $server 2>/dev/null; rm -rf $work' EXIT
-for _ in $(seq 100); do grep -q ready $log && break; sleep 0.1; done
+# A second instance to add as a remote device, with the log of its process
+(cd $remote && exec /build/$build/bin/remote_device_app $native bench) > $remote/out.txt 2>&1 & far=$!
+trap 'umount -l $dir 2>/dev/null; kill $server $far 2>/dev/null; wait $server $far 2>/dev/null; rm -rf $work $remote' EXIT
+for _ in $(seq 100); do grep -q ready $log && grep -q ready $remote/out.txt && break; sleep 0.1; done
 mkdir -p $dir
 timeout 15 mount -t nfs -o vers=3,proto=tcp,port=$port,mountport=$port,mountproto=tcp,nolock,soft,timeo=50,retrans=1,actimeo=0,sync 127.0.0.1:/ $dir || { cat $log; exit 1; }
 # The Rust tail of Ubuntu 26.04 waits for inotify events, which NFS does not have, so GNU tail is used
 export TAIL=$(command -v gnutail || echo tail)
-export SCRIPTS=$(dirname "$(realpath "$0")") WORK=$work D=$dir AI=$dir/Dev/RefDev0/IO/AI CH=$dir/Dev/RefDev0/IO/AI/RefCh0
+export SCRIPTS=$(dirname "$(realpath "$0")") WORK=$work NATIVE=$native D=$dir AI=$dir/Dev/RefDev0/IO/AI CH=$dir/Dev/RefDev0/IO/AI/RefCh0
 check() { local got; got=$(timeout 15 bash -c "$2" 2>&1); if [[ "$got" == $3 ]]; then echo "ok    $1"; else echo "FAIL  $1: got '${got:0:300}', expected '$3'"; failed=1; fi; }
 
 check "tree" 'ls $D' $'Active\nAvailableFunctionBlockTypes\nDescription\nDev\nFB\nIO\nLogs\nName*'
@@ -57,6 +59,11 @@ check "remove the sum" 'rmdir $SUM && ls $D/FB' ''
 check "no logs until logging is on" 'ls $D/Dev/RefDev0/Logs | wc -l' '0'
 check "the log of a device" 'printf "one\ntwo\n" > $WORK/ref_device_simulator.log; echo true > $D/Dev/RefDev0/props/EnableLogging; ls $D/Dev/RefDev0/Logs; tail -n 1 $D/Dev/RefDev0/Logs/ref_device_simulator.log' $'ref_device_simulator.log\ntwo'
 check "logs are read-only" 'echo x > $D/Dev/RefDev0/Logs/ref_device_simulator.log' '*ermission denied*'
+check "a remote device must be named as it calls itself" 'mkdir $D/Dev/far; ln -s daq.nd://127.0.0.1:$NATIVE $D/Dev/far/ConnectionString; rmdir $D/Dev/far' '*Invalid*'
+check "add a remote device" 'mkdir $D/Dev/bench && ln -s daq.nd://127.0.0.1:$NATIVE $D/Dev/bench/ConnectionString && ls $D/Dev/bench/Dev' 'RefDev0'
+check "its samples" 'head -1 $D/Dev/bench/Dev/RefDev0/IO/AI/RefCh0/Sig/AI0/data.csv' '20??-*,*[0-9]*'
+check "a change shows in its log" 'echo 7 > $D/Dev/bench/Dev/RefDev0/IO/AI/RefCh0/props/Frequency; sleep 0.5; grep -c "Frequency 7" $D/Dev/bench/Dev/RefDev0/Logs/ref_device_simulator.log' '[1-9]*'
+check "remove the remote device" 'rmdir $D/Dev/bench && ls $D/Dev' 'RefDev0'
 check "add a device" 'mkdir $D/Dev/sim && ln -s daqref://device1 $D/Dev/sim/ConnectionString && ls $D/Dev && readlink $D/Dev/sim/ConnectionString' $'RefDev0\nsim\ndaqref://device1'
 check "remove a device" 'rmdir $D/Dev/sim && ls $D/Dev' 'RefDev0'
 timeout 10 umount $dir || failed=1
