@@ -15,14 +15,21 @@ public:
     NfsServerImpl(const DevicePtr& rootDevice, const PropertyObjectPtr& config, const ContextPtr& context);
     ~NfsServerImpl() override;
 
+    static constexpr const char* TypeId = "OpenDAQNFS";  // of the server type and of its server capability
+
     static ServerTypePtr createType(const ContextPtr& context);
     static PropertyObjectPtr createDefaultConfig(const ContextPtr& context);
     static PropertyObjectPtr completeConfig(const PropertyObjectPtr& config, const ContextPtr& context);
 
 protected:
     void onStopServer() override;
+    PropertyObjectPtr getDiscoveryConfig() override;
 
 private:
+    void stopServing();
+    void addServerCapability(const DevicePtr& rootDevice);
+    void removeServerCapability();
+
     std::shared_ptr<SampleLogs> sampleLogs;
     std::unique_ptr<nfs::RpcServer> rpcServer;
 };

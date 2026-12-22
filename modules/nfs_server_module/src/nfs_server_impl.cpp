@@ -8,12 +8,22 @@
 #include <coreobjects/property_object_factory.h>
 #include <opendaq/custom_log.h>
 #include <opendaq/component_type_builder_factory.h>
+#include <opendaq/device_info_internal_ptr.h>
+#include <opendaq/device_info_factory.h>
 #include <opendaq/server_type_factory.h>
 #include <opendaq/transport_option_factory.h>
 
 BEGIN_NAMESPACE_OPENDAQ_NFS_SERVER_MODULE
 
-static constexpr const char* TypeId = "OpenDAQNFS";
+static constexpr const char* Prefix = "nfs";  // nfs://host:port/ as in RFC 2224, which libnfs and the Finder take
+static constexpr const char* ServiceName = "_nfs._tcp.local.";  // the Bonjour type of NFS, path in the TXT record
+
+static DictPtr<IString, ITransportOption> transportOptions(Int port)
+{
+    auto options = Dict<IString, ITransportOption>();
+    options.set("tcp", TransportOptionBuilder("tcp").setPort(port).setDescription("NFS v3 over TCP").build());
+    return options;
+}
 
 NfsServerImpl::NfsServerImpl(const DevicePtr& rootDevice, const PropertyObjectPtr& config, const ContextPtr& context)
     : Server(createType(context), config, rootDevice, context)
@@ -35,18 +45,62 @@ NfsServerImpl::NfsServerImpl(const DevicePtr& rootDevice, const PropertyObjectPt
     const Int port = config.getPropertyValue("Port");
     rpcServer->start(address, static_cast<uint16_t>(port));
     LOG_I("The device tree is published over NFS v3 on {}:{}", address, rpcServer->port());
+    addServerCapability(rootDevice);
 }
 
 NfsServerImpl::~NfsServerImpl()
 {
-    rpcServer->stop();
-    sampleLogs->stop();
+    stopServing();
 }
 
 void NfsServerImpl::onStopServer()
 {
+    stopServing();
+}
+
+void NfsServerImpl::stopServing()
+{
     rpcServer->stop();
     sampleLogs->stop();
+    removeServerCapability();
+}
+
+// Like the native server, the server lists itself in the root device's info, so that an openDAQ client connected to the
+// device learns where to mount its tree. The protocol is neither configuration nor streaming for openDAQ: Unknown.
+void NfsServerImpl::addServerCapability(const DevicePtr& rootDevice)
+{
+    const Int port = rpcServer->port();
+    const auto capability = ServerCapability(TypeId, "openDAQ NFS", ProtocolType::Unknown)
+                                .setPrefix(Prefix)
+                                .setConnectionType("TCP/IP")
+                                .setAvailableTransportOptions(transportOptions(port));
+    rootDevice.getInfo().asPtr<IDeviceInfoInternal>(true).addServerCapability(capability);
+}
+
+void NfsServerImpl::removeServerCapability()
+{
+    const DevicePtr rootDevice = rootDeviceRef.assigned() ? rootDeviceRef.getRef() : nullptr;
+    if (!rootDevice.assigned() || rootDevice.isRemoved())
+        return;
+    if (const auto info = rootDevice.getInfo(); info.hasServerCapability(TypeId))
+        info.asPtr<IDeviceInfoInternal>(true).removeServerCapability(TypeId);
+}
+
+// Announced as a plain NFS service, which dns-sd and avahi-browse list with the name and serial number of the device. mDNS
+// gives the addresses of the machine, so a server that listens on the loopback address only is not announced: without a
+// service name the discovery server skips it.
+PropertyObjectPtr NfsServerImpl::getDiscoveryConfig()
+{
+    auto discoveryConfig = PropertyObject();
+    const std::string address = config.getPropertyValue("BindAddress");
+    if (address.rfind("127.", 0) == 0 || address == "::1" || address == "localhost")
+        return discoveryConfig;
+    discoveryConfig.addProperty(StringProperty("ServiceName", ServiceName));
+    discoveryConfig.addProperty(StringProperty("ServiceCap", "NFS"));
+    discoveryConfig.addProperty(StringProperty("Path", "/"));
+    discoveryConfig.addProperty(IntProperty("Port", static_cast<Int>(rpcServer->port())));
+    discoveryConfig.addProperty(StringProperty("ProtocolVersion", "3"));
+    return discoveryConfig;
 }
 
 PropertyObjectPtr NfsServerImpl::createDefaultConfig(const ContextPtr& context)
@@ -72,20 +126,17 @@ PropertyObjectPtr NfsServerImpl::completeConfig(const PropertyObjectPtr& config,
     return complete;
 }
 
-// The one transport, at the default port, as the servers of openDAQ 3.50 list theirs. No openDAQ client connects over it, so
-// there is no server capability: the tree is mounted, not added as a device.
+// The one transport, at the default port, as the servers of openDAQ 3.50 list theirs
 ServerTypePtr NfsServerImpl::createType(const ContextPtr& context)
 {
     const auto config = createDefaultConfig(context);
-    auto transports = Dict<IString, ITransportOption>();
-    transports.set("tcp", TransportOptionBuilder("tcp").setPort(config.getPropertyValue("Port")).setDescription("NFS v3 over TCP").build());
     return ServerTypeBuilder()
         .setId(TypeId)
         .setName("openDAQ NFS server")
         .setDescription("Publishes the device tree as a file system over NFS v3")
         .setServerKind(ServerKind::Adapter)
         .setDefaultConfig(config)
-        .setAvailableTransportOptions(transports)
+        .setAvailableTransportOptions(transportOptions(config.getPropertyValue("Port")))
         .build()
         .asPtr<IServerType>();
 }

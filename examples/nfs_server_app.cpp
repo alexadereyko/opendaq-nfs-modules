@@ -14,6 +14,7 @@ int main(int argc, char** argv)
     const auto instance = daq::InstanceBuilder()
                               .addModulePath(CORE_MODULES_DIR)
                               .addModulePath(NFS_MODULE_DIR)
+                              .addDiscoveryServer("mdns")  // announces the tree as an NFS service, see enableDiscovery
                               .setGlobalLogLevel(daq::LogLevel::Warn)
                               .build();
     for (int i = 3; i < argc; ++i)
@@ -26,7 +27,7 @@ int main(int argc, char** argv)
         config.setPropertyValue("Port", std::stoi(argv[1]));
     if (argc > 2)
         config.setPropertyValue("BindAddress", argv[2]);
-    instance.addServer("OpenDAQNFS", config);
+    instance.addServer("OpenDAQNFS", config).enableDiscovery();
     std::cout << "ready" << std::endl;
 
     int signal = 0;

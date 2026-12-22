@@ -69,6 +69,34 @@ TEST(NfsServerModuleTest, WorksNextToTheOtherServers)
     EXPECT_NO_THROW(instance.addServer("OpenDAQNFS", anyPort(instance)));
 }
 
+// An openDAQ client connected to the device over native learns from the device info where its tree is mounted
+TEST(NfsServerModuleTest, ListsItselfInTheDeviceInfo)
+{
+    const auto device = createInstance();
+    auto native = device.getAvailableServerTypes().get("OpenDAQNativeStreaming").createDefaultConfig();
+    native.setPropertyValue("NativeStreamingPort", 7431);
+    device.addServer("OpenDAQNativeStreaming", native);
+    const auto server = device.addServer("OpenDAQNFS", anyPort(device));
+
+    const auto local = device.getInfo().getServerCapability("OpenDAQNFS");
+    const Int port = local.getAvailableTransportOptions().get("tcp").getPort();
+    EXPECT_GT(port, 0);  // the port the server got, not the 0 it was asked for
+    EXPECT_EQ(local.getPrefix(), "nfs");
+    EXPECT_EQ(local.getProtocolType(), ProtocolType::Unknown);
+
+    {
+        const auto client = createInstance();
+        const auto remote = client.addDevice("daq.nd://127.0.0.1:7431");
+        ASSERT_TRUE(remote.getInfo().hasServerCapability("OpenDAQNFS"));
+        const auto seen = remote.getInfo().getServerCapability("OpenDAQNFS");
+        EXPECT_EQ(seen.getAvailableTransportOptions().get("tcp").getPort(), port);
+        EXPECT_EQ(seen.getConnectionString(), "nfs://127.0.0.1:" + std::to_string(port) + "/");  // completed by this module
+    }
+
+    device.removeServer(server);
+    EXPECT_FALSE(device.getInfo().hasServerCapability("OpenDAQNFS"));
+}
+
 TEST(TextFormatTest, Time)
 {
     std::string text;
