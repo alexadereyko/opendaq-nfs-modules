@@ -27,3 +27,5 @@ check "remove the block" 'rmdir $D/FB/fft && ls $D/FB' ''
 export SUM=$D/FB/sum
 check "sum of two channels" 'mkdir $SUM && ln -s RefFBModuleSumReader $SUM/FunctionBlockType && ln -s $CH/Sig/AI0 $SUM/IP/SumPort_1/Signal && ln -s $AI/RefCh1/Sig/AI1 $SUM/IP/SumPort_2/Signal && sleep 1 && cat $SUM/Status' 'ComponentStatus: Ok'
 check "remove the sum" 'rmdir $SUM && ls $D/FB' ''
+check "add a device" 'mkdir $D/Dev/sim && ln -s daqref://device1 $D/Dev/sim/ConnectionString && ls $D/Dev && readlink $D/Dev/sim/ConnectionString' $'RefDev0\nsim\ndaqref://device1'
+check "remove a device" 'rmdir $D/Dev/sim && ls $D/Dev' 'RefDev0'
