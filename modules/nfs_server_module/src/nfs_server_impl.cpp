@@ -9,6 +9,7 @@
 #include <opendaq/custom_log.h>
 #include <opendaq/component_type_builder_factory.h>
 #include <opendaq/server_type_factory.h>
+#include <opendaq/transport_option_factory.h>
 
 BEGIN_NAMESPACE_OPENDAQ_NFS_SERVER_MODULE
 
@@ -71,14 +72,20 @@ PropertyObjectPtr NfsServerImpl::completeConfig(const PropertyObjectPtr& config,
     return complete;
 }
 
+// The one transport, at the default port, as the servers of openDAQ 3.50 list theirs. No openDAQ client connects over it, so
+// there is no server capability: the tree is mounted, not added as a device.
 ServerTypePtr NfsServerImpl::createType(const ContextPtr& context)
 {
+    const auto config = createDefaultConfig(context);
+    auto transports = Dict<IString, ITransportOption>();
+    transports.set("tcp", TransportOptionBuilder("tcp").setPort(config.getPropertyValue("Port")).setDescription("NFS v3 over TCP").build());
     return ServerTypeBuilder()
         .setId(TypeId)
         .setName("openDAQ NFS server")
         .setDescription("Publishes the device tree as a file system over NFS v3")
         .setServerKind(ServerKind::Adapter)
-        .setDefaultConfig(createDefaultConfig(context))
+        .setDefaultConfig(config)
+        .setAvailableTransportOptions(transports)
         .build()
         .asPtr<IServerType>();
 }

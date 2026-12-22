@@ -32,6 +32,15 @@ TEST(NfsServerModuleTest, ServerTypeIsAvailable)
     EXPECT_EQ(config.getPropertyValue("BindAddress"), "127.0.0.1");
 }
 
+TEST(NfsServerModuleTest, ServerTypeTransportOptions)
+{
+    const auto instance = createInstance();
+    const auto options = instance.getAvailableServerTypes().get("OpenDAQNFS").getAvailableTransportOptions();
+    ASSERT_EQ(options.getKeyList(), List<IString>("tcp"));
+    EXPECT_EQ(options.get("tcp").getPort(), 20490);
+    EXPECT_EQ(options.get("tcp").getSecurityMode(), SecurityMode::None);
+}
+
 TEST(NfsServerModuleTest, ServerIsAddedAndRemoved)
 {
     const auto instance = createInstance();
