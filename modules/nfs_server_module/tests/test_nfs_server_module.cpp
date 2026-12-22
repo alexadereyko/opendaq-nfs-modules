@@ -217,6 +217,7 @@ TEST_F(TreeTest, ShowsAndWritesAttributes)
 TEST_F(TreeTest, BuildsAProcessingGraph)
 {
     at<nfs::Directory>("/FB")->makeDirectory("RefFBModuleStatistics_1a");
+    at<nfs::Directory>("/FB/RefFBModuleStatistics_1a")->makeLink("FunctionBlockType", "RefFBModuleStatistics");
     const std::string portId = instance.getFunctionBlocks()[0].getInputPorts()[0].getLocalId();
     const auto port = at<nfs::Directory>("/FB/RefFBModuleStatistics_1a/IP/" + portId);
 
@@ -233,10 +234,43 @@ TEST_F(TreeTest, BuildsAProcessingGraph)
     EXPECT_EQ(errorOf([&] { port->makeLink("Signal", ""); }), EINVAL);
     EXPECT_EQ(errorOf([&] { port->makeLink("Other", channel + "Sig/AI0"); }), EINVAL);
     EXPECT_EQ(errorOf([&] { port->removeLink("Name"); }), EACCES);
-    EXPECT_EQ(errorOf([&] { at<nfs::Directory>("/FB")->makeDirectory("Nonsense"); }), EINVAL);
 
     at<nfs::Directory>("/FB")->removeDirectory("RefFBModuleStatistics_1a");
     EXPECT_TRUE(instance.getFunctionBlocks().empty());
+}
+
+TEST_F(TreeTest, AddsComponentsFromDrafts)
+{
+    const auto blocks = at<nfs::Directory>("/FB");
+    blocks->makeDirectory("stats");
+    EXPECT_TRUE(at<nfs::Directory>("/FB/stats")->children().empty());
+    EXPECT_TRUE(instance.getFunctionBlocks().empty());
+
+    const auto draft = at<nfs::Directory>("/FB/stats");
+    EXPECT_EQ(errorOf([&] { draft->makeLink("Type", "RefFBModuleStatistics"); }), EINVAL);
+    EXPECT_EQ(errorOf([&] { draft->makeLink("FunctionBlockType", "Nonsense"); }), EINVAL);
+    draft->makeLink("FunctionBlockType", "../../AvailableFunctionBlockTypes/RefFBModuleStatistics");
+    ASSERT_EQ(instance.getFunctionBlocks().getCount(), 1u);
+    EXPECT_EQ(instance.getFunctionBlocks()[0].getLocalId(), "stats");
+    const auto type = std::dynamic_pointer_cast<nfs::Link>(draft->find("FunctionBlockType"));  // the node the request had
+    ASSERT_TRUE(type);
+    EXPECT_EQ(type->target, "RefFBModuleStatistics");
+
+    blocks->makeDirectory("gone");
+    blocks->removeDirectory("gone");
+    EXPECT_FALSE(blocks->find("gone"));
+    blocks->removeDirectory("stats");
+    EXPECT_TRUE(instance.getFunctionBlocks().empty());
+
+    const auto devices = at<nfs::Directory>("/Dev");
+    devices->makeDirectory("sim");
+    at<nfs::Directory>("/Dev/sim")->makeLink("ConnectionString", "daqref://device1");
+    const auto link = std::dynamic_pointer_cast<nfs::Link>(at<nfs::Directory>("/Dev/sim")->find("ConnectionString"));
+    ASSERT_TRUE(link);
+    EXPECT_EQ(link->target, "daqref://device1");
+    EXPECT_FALSE(at<nfs::Directory>("/")->find("ConnectionString"));
+    devices->removeDirectory("sim");
+    EXPECT_EQ(instance.getDevices().getCount(), 1u);
 }
 
 TEST_F(TreeTest, RequestsFailOnceTheDeviceIsGone)
@@ -250,6 +284,7 @@ TEST_F(TreeTest, ARecreatedBlockStartsANewLog)
     const std::string block = "RefFBModuleStatistics";
     const auto openSamples = [&] {
         at<nfs::Directory>("/FB")->makeDirectory(block);
+        at<nfs::Directory>("/FB/" + block)->makeLink("FunctionBlockType", block);
         const std::string port = instance.getFunctionBlocks()[0].getInputPorts()[0].getLocalId();
         at<nfs::Directory>("/FB/" + block + "/IP/" + port)->makeLink("Signal", channel + "Sig/AI0");
         const std::string signal = instance.getFunctionBlocks()[0].getSignals()[0].getLocalId();

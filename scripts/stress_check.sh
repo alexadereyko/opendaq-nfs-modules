@@ -15,8 +15,8 @@ for m in a b; do
   repeat "$m walks the tree" "find $dir/$m -type f ! -name data.csv -exec cat {} +" & jobs_+=($!)
   repeat "$m reads samples" "cat $dir/$m/Dev/RefDev0/IO/AI/*/Sig/*/data.csv" & jobs_+=($!)
   repeat "$m writes a property" "echo 1.5 > $dir/$m/$ch/props/Amplitude; echo 2.5 > $dir/$m/$ch/props/Amplitude" & jobs_+=($!)
-  fb=$dir/$m/FB/RefFBModuleStatistics_$m
-  repeat "$m adds and removes a block" "mkdir $fb; ln -s $dir/$m/$ch/Sig/AI0 $fb/IP/\$(ls $fb/IP)/Signal; sleep 0.2; cat $fb/Sig/*/data.csv & cat $fb/Sig/*/LastValue & sleep 0.1; rmdir $fb; wait" & jobs_+=($!)
+  fb=$dir/$m/FB/stats_$m
+  repeat "$m adds and removes a block" "mkdir $fb; ln -s RefFBModuleStatistics $fb/FunctionBlockType; ln -s $dir/$m/$ch/Sig/AI0 $fb/IP/\$(ls $fb/IP)/Signal; sleep 0.2; cat $fb/Sig/*/data.csv & cat $fb/Sig/*/LastValue & sleep 0.1; rmdir $fb; wait" & jobs_+=($!)
 done
 wait "${jobs_[@]}"
 kill -0 $server 2>/dev/null && echo "ok    the server is alive" || { echo "FAIL  the server died"; failed=1; }

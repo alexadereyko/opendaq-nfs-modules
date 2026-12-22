@@ -6,21 +6,63 @@
 #include <coreobjects/property_factory.h>
 #include <coreobjects/property_object_factory.h>
 #include <coretypes/json_serializer_factory.h>
+#include <opendaq/channel_ptr.h>
 #include <opendaq/function_block_ptr.h>
 #include <opendaq/input_port_ptr.h>
 #include <opendaq/server_ptr.h>
 #include <algorithm>
 #include <cerrno>
+#include <mutex>
+#include <set>
 
 BEGIN_NAMESPACE_OPENDAQ_NFS_SERVER_MODULE
 
 namespace
 {
-// What every node needs: where the tree starts and where samples are collected
+// Directories made by `mkdir` that are no components yet, by the global ID they are to get. Only the server knows them:
+// they are not in the configuration of openDAQ and are gone after a restart.
+class Drafts
+{
+public:
+    void add(const std::string& id)
+    {
+        std::scoped_lock lock(mutex);
+        ids.insert(id);
+    }
+
+    bool remove(const std::string& id)
+    {
+        std::scoped_lock lock(mutex);
+        return ids.erase(id) > 0;
+    }
+
+    bool has(const std::string& id)
+    {
+        std::scoped_lock lock(mutex);
+        return ids.count(id) > 0;
+    }
+
+    std::vector<std::string> namesIn(const std::string& folderId)
+    {
+        std::scoped_lock lock(mutex);
+        std::vector<std::string> names;
+        for (const auto& id : ids)
+            if (id.rfind(folderId + "/", 0) == 0 && id.find('/', folderId.size() + 1) == std::string::npos)
+                names.push_back(id.substr(folderId.size() + 1));
+        return names;
+    }
+
+private:
+    std::mutex mutex;
+    std::set<std::string> ids;
+};
+
+// What every node needs: where the tree starts, where samples are collected and which directories are drafts
 struct Tree
 {
     std::string rootId;
     std::shared_ptr<SampleLogs> logs;
+    std::shared_ptr<Drafts> drafts;
 };
 
 [[noreturn]] void refuse(const std::string& what, const std::exception& error)
@@ -119,6 +161,9 @@ std::string keyOf(const SignalPtr& signal)
     return toText(signal.getGlobalId()) + "@" + std::to_string(reinterpret_cast<uintptr_t>(signal.getObject()));
 }
 
+constexpr const char* BlockTypeField = "FunctionBlockType";
+constexpr const char* ConnectionField = "ConnectionString";
+
 // What a directory of any component shows besides its children. Plain folders are components too, but only group others.
 std::vector<nfs::NodePtr> detailsOf(const ComponentPtr& component)
 {
@@ -153,6 +198,16 @@ std::vector<nfs::NodePtr> detailsOf(const ComponentPtr& component)
     }
     if (!component.getVisibleProperties().empty())
         nodes.push_back(std::make_shared<PropertiesDirectory>("props", component));
+
+    // What a component was made from, the same link that makes it from a draft. Its target is no path.
+    const auto block = component.asPtrOrNull<IFunctionBlock>();
+    if (block.assigned() && !component.supportsInterface<IChannel>())
+        if (const auto type = block.getFunctionBlockType(); type.assigned())
+            nodes.push_back(std::make_shared<nfs::Link>(BlockTypeField, toText(type.getId())));
+    // Not for the root: its daq.root://… only names the instance
+    if (const auto device = component.asPtrOrNull<IDevice>(); device.assigned() && device.getParent().assigned())
+        if (const auto info = device.getInfo(); info.assigned() && !toText(info.getConnectionString()).empty())
+            nodes.push_back(std::make_shared<nfs::Link>(ConnectionField, toText(info.getConnectionString())));
     return nodes;
 }
 
@@ -294,11 +349,63 @@ private:
 nfs::NodePtr nodeOf(const Tree& tree, const FolderPtr& folder, const ComponentPtr& item, const ComponentPtr& owner);
 std::vector<nfs::NodePtr> nodesOf(const Tree& tree, const FolderPtr& folder, const ComponentPtr& owner);
 
-class BlocksDirectory final : public nfs::Directory
+// A directory made by `mkdir` in a collection, before it is a component. A link with the name of the field turns it into one:
+// `ln -s RefFBModuleFFT FB/fft/FunctionBlockType`. The link is created inside the draft, so the client gets a link in reply.
+// A directory in reply to SYMLINK would break Linux clients up to 7.2: they put the link text into its readdir cache.
+class DraftDirectory final : public nfs::Directory
 {
 public:
-    BlocksDirectory(const Tree& tree, FolderPtr folder, ComponentPtr owner)
-        : Directory("FB")
+    using Create = std::function<void(const std::string& target)>;
+    using Created = std::function<nfs::NodePtr()>;  // the component, once there is one
+
+    DraftDirectory(std::string name, std::string field, Create create, Created created)
+        : Directory(std::move(name))
+        , field(std::move(field))
+        , create(std::move(create))
+        , created(std::move(created))
+    {
+    }
+
+    // After the link the reply to SYMLINK looks up the new link here, in the node the request started with
+    std::vector<nfs::NodePtr> children() override
+    {
+        if (const auto component = std::dynamic_pointer_cast<nfs::Directory>(created()))
+            return component->children();
+        return {};
+    }
+
+    bool isWritable() const override
+    {
+        return true;
+    }
+
+    void makeLink(const std::string& childName, const std::string& target) override
+    {
+        if (childName != field)
+            throw nfs::FsError(EINVAL, "'" + name + "' becomes a component by a link called '" + field + "', not '" + childName + "'");
+        create(target);
+    }
+
+private:
+    const std::string field;
+    const Create create;
+    const Created created;
+};
+
+// A folder where components are added: `FB/` of a device or a function block, `Dev/` of a device. `mkdir <name>` makes a
+// draft, a link in it adds the component with the ID <name>, `rmdir` removes the component or the draft.
+class CollectionDirectory final : public nfs::Directory
+{
+public:
+    enum class Kind
+    {
+        Blocks,
+        Devices
+    };
+
+    CollectionDirectory(Kind kind, const Tree& tree, FolderPtr folder, ComponentPtr owner)
+        : Directory(kind == Kind::Blocks ? "FB" : "Dev")
+        , kind(kind)
         , tree(tree)
         , folder(std::move(folder))
         , owner(std::move(owner))
@@ -307,7 +414,20 @@ public:
 
     std::vector<nfs::NodePtr> children() override
     {
-        return nodesOf(tree, folder, owner);
+        auto nodes = nodesOf(tree, folder, owner);
+        for (const auto& draft : tree.drafts->namesIn(folder.getGlobalId()))
+            if (!folder.hasItem(draft))
+                nodes.push_back(draftNode(draft));
+        return nodes;
+    }
+
+    nfs::NodePtr find(const std::string& childName) override
+    {
+        if (folder.hasItem(childName))
+            return nodeOf(tree, folder, folder.getItem(childName), owner);
+        if (tree.drafts->has(idOf(childName)))
+            return draftNode(childName);
+        return nullptr;
     }
 
     bool isWritable() const override
@@ -317,61 +437,118 @@ public:
 
     void makeDirectory(const std::string& childName) override
     {
-        withBlockOwner(owner, [&](const auto& parent) {
-            std::string typeId;
-            for (const auto& [id, _] : parent.getAvailableFunctionBlockTypes())
-            {
-                const std::string candidate = id;
-                const bool matches = childName == candidate || childName.rfind(candidate + "_", 0) == 0;
-                if (matches && candidate.size() > typeId.size())
-                    typeId = candidate;
-            }
-            if (typeId.empty())
-                throw nfs::FsError(EINVAL, "No function block type is called '" + childName + "', see AvailableFunctionBlockTypes");
+        tree.drafts->add(idOf(childName));
+    }
 
-            // Without an ID the core would pick its own, and the new directory would not have the requested name
-            auto config = parent.getAvailableFunctionBlockTypes().get(typeId).createDefaultConfig();
+    void removeDirectory(const std::string& childName) override
+    {
+        if (tree.drafts->remove(idOf(childName)) && !folder.hasItem(childName))
+            return;
+        if (!folder.hasItem(childName))
+            throw nfs::FsError(ENOENT, "No such component: " + childName);
+        try
+        {
+            if (kind == Kind::Blocks)
+                withBlockOwner(owner, [&](const auto& parent) { parent.removeFunctionBlock(folder.getItem(childName).template asPtr<IFunctionBlock>()); });
+            else
+                owner.asPtr<IDevice>().removeDevice(folder.getItem(childName).asPtr<IDevice>());
+        }
+        catch (const std::exception& e)
+        {
+            refuse("Cannot remove '" + childName + "'", e);
+        }
+    }
+
+private:
+    std::string idOf(const std::string& childName) const
+    {
+        return toText(folder.getGlobalId()) + "/" + childName;
+    }
+
+    nfs::NodePtr draftNode(const std::string& name) const
+    {
+        const auto self = *this;
+        return std::make_shared<DraftDirectory>(
+            name,
+            kind == Kind::Blocks ? BlockTypeField : ConnectionField,
+            [self, name](const std::string& target) {
+                if (self.kind == Kind::Blocks)
+                    self.addBlock(name, target);
+                else
+                    self.addDevice(name, target);
+                self.tree.drafts->remove(self.idOf(name));
+            },
+            [self, name]() -> nfs::NodePtr {
+                return self.folder.hasItem(name) ? nodeOf(self.tree, self.folder, self.folder.getItem(name), self.owner) : nullptr;
+            });
+    }
+
+    // The target is a type ID; a path that ends with one is taken too
+    void addBlock(const std::string& name, const std::string& target) const
+    {
+        const auto parts = nfs::splitPath(target);
+        const std::string typeId = parts.empty() ? "" : parts.back();
+        withBlockOwner(owner, [&](const auto& parent) {
+            const auto types = parent.getAvailableFunctionBlockTypes();
+            if (!types.hasKey(typeId))
+                throw nfs::FsError(EINVAL, "No function block type is called '" + typeId + "', see AvailableFunctionBlockTypes");
+
+            // Without an ID the core would pick its own
+            auto config = types.get(typeId).createDefaultConfig();
             if (!config.assigned())
                 config = PropertyObject();
             if (!config.hasProperty("LocalId"))
                 config.addProperty(StringProperty("LocalId", ""));
-            config.setPropertyValue("LocalId", childName);
+            config.setPropertyValue("LocalId", name);
             try
             {
                 parent.addFunctionBlock(typeId, config);
             }
             catch (const std::exception& e)
             {
-                refuse("Cannot add '" + childName + "'", e);
+                refuse("Cannot add '" + typeId + "'", e);
             }
         });
     }
 
-    void removeDirectory(const std::string& childName) override
+    // Only some device types take a chosen ID. A remote device is called like the root of its instance, which its owner sets.
+    void addDevice(const std::string& name, const std::string& target) const
     {
-        withBlockOwner(owner, [&](const auto& parent) {
-            for (const auto& block : parent.getFunctionBlocks())
-            {
-                if (block.getLocalId() != childName)
-                    continue;
-                try
-                {
-                    parent.removeFunctionBlock(block);
-                }
-                catch (const std::exception& e)
-                {
-                    refuse("Cannot remove '" + childName + "'", e);
-                }
-                return;
-            }
-            throw nfs::FsError(ENOENT, "No such function block: " + childName);
-        });
+        const auto device = owner.asPtr<IDevice>();
+        const auto scheme = target.find("://");
+        if (scheme == std::string::npos)
+            throw nfs::FsError(EINVAL, "'" + target + "' is no connection string such as daqref://device0");
+
+        PropertyObjectPtr config;
+        for (const auto& [_, type] : device.getAvailableDeviceTypes())
+            if (type.getConnectionStringPrefix() == target.substr(0, scheme))
+                config = type.createDefaultConfig();
+        if (!config.assigned())
+            config = PropertyObject();
+        if (!config.hasProperty("LocalId"))
+            config.addProperty(StringProperty("LocalId", ""));
+        config.setPropertyValue("LocalId", name);
+
+        DevicePtr added;
+        try
+        {
+            added = device.addDevice(target, config);
+        }
+        catch (const std::exception& e)
+        {
+            refuse("Cannot add '" + target + "'", e);
+        }
+        if (const std::string id = added.getLocalId(); id != name)
+        {
+            device.removeDevice(added);
+            throw nfs::FsError(EINVAL, "The device calls itself '" + id + "': mkdir that directory instead of '" + name + "'");
+        }
     }
 
-private:
-    const Tree tree;
-    const FolderPtr folder;
-    const ComponentPtr owner;
+    Kind kind;
+    Tree tree;
+    FolderPtr folder;
+    ComponentPtr owner;  // for blocks the device or block that owns them, for devices the device
 };
 
 class ComponentDirectory final : public nfs::Directory
@@ -445,7 +622,9 @@ nfs::NodePtr nodeOf(const Tree& tree, const FolderPtr& folder, const ComponentPt
 
     const auto subfolder = item.asPtrOrNull<IFolder>();
     if (id == "FB" && subfolder.assigned() && ownsBlocks(folder))
-        return std::make_shared<BlocksDirectory>(tree, subfolder, owner);
+        return std::make_shared<CollectionDirectory>(CollectionDirectory::Kind::Blocks, tree, subfolder, owner);
+    if (id == "Dev" && subfolder.assigned() && folder.supportsInterface<IDevice>())
+        return std::make_shared<CollectionDirectory>(CollectionDirectory::Kind::Devices, tree, subfolder, folder);
     return std::make_shared<ComponentDirectory>(id, tree, item, owner);
 }
 
@@ -463,7 +642,7 @@ public:
     RootDirectory(const DevicePtr& device, std::shared_ptr<SampleLogs> logs)
         : Directory("")
         , deviceRef(device)
-        , tree{device.getGlobalId(), std::move(logs)}
+        , tree{device.getGlobalId(), std::move(logs), std::make_shared<Drafts>()}
     {
     }
 

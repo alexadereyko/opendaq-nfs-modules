@@ -34,24 +34,26 @@ print(\"fine\" if len(t) > 1000 and not bad else (len(t), bad))"' 'fine'
 check "ls during a stream" '(timeout 3 $TAIL -f $CH/Sig/AI0/data.csv > /dev/null &) ; sleep 1; s=$(date +%s%N); ls -lR $D/Dev > /dev/null; e=$(( ($(date +%s%N) - s) / 1000000 )); (( e < 1500 )) && echo fine || echo $e ms' 'fine'
 check "two signals joined by time" 'A=$CH/Sig/AI0/data.csv; B=$AI/RefCh1/Sig/AI1/data.csv; head -1 $A $B > /dev/null; sleep 1; LC_ALL=C join -t, <(cat $A) <(cat $B) | tail -n 1' '20*,*[0-9],*[0-9]'
 check "block types" 'grep -c RefFBModule $D/AvailableFunctionBlockTypes' '[1-9]*'
-check "add a block" 'mkdir $D/FB/RefFBModuleFFT && ls $D/FB' 'RefFBModuleFFT'
-check "unknown block type" 'mkdir $D/FB/Nonsense' '*Invalid*'
-check "free port" 'ls $D/FB/RefFBModuleFFT/IP/Input' $'Active\nDescription\nName*'
-check "connect by an absolute path" 'ln -s $CH/Sig/AI0 $D/FB/RefFBModuleFFT/IP/Input/Signal && cat $D/FB/RefFBModuleFFT/IP/Input/Signal/Name' 'AI0'
-check "spectrum" 'sleep 2; f=$D/FB/RefFBModuleFFT/Sig/FFT_Ampl/data.csv; head -1 $f > /dev/null; sleep 2; tail -n 1 $f | tr "," "\n" | wc -l' '[1-9]??*'
-check "disconnect" 'rm $D/FB/RefFBModuleFFT/IP/Input/Signal && ls $D/FB/RefFBModuleFFT/IP/Input | grep -c Signal' '0'
-check "connect by a relative path" 'cd $D/FB/RefFBModuleFFT/IP/Input; ln -s ../../../../Dev/RefDev0/IO/AI/RefCh1/Sig/AI1 Signal && cat Signal/Name' 'AI1'
-check "remove a block" 'rmdir $D/FB/RefFBModuleFFT && ls $D/FB' ''
+check "a draft" 'mkdir $D/FB/fft && ls $D/FB && ls $D/FB/fft | wc -l' $'fft\n0'
+check "a link makes it a block" 'ln -s RefFBModuleFFT $D/FB/fft/FunctionBlockType && ls $D/FB/fft/IP && readlink $D/FB/fft/FunctionBlockType' $'Input\nRefFBModuleFFT'
+check "unknown block type" 'mkdir $D/FB/bad; ln -s Nonsense $D/FB/bad/FunctionBlockType; rmdir $D/FB/bad' '*Invalid*'
+check "free port" 'ls $D/FB/fft/IP/Input' $'Active\nDescription\nName*'
+check "connect by an absolute path" 'ln -s $CH/Sig/AI0 $D/FB/fft/IP/Input/Signal && cat $D/FB/fft/IP/Input/Signal/Name' 'AI0'
+check "spectrum" 'sleep 2; f=$D/FB/fft/Sig/FFT_Ampl/data.csv; head -1 $f > /dev/null; sleep 2; tail -n 1 $f | tr "," "\n" | wc -l' '[1-9]??*'
+check "disconnect" 'rm $D/FB/fft/IP/Input/Signal && ls $D/FB/fft/IP/Input | grep -c Signal' '0'
+check "connect by a relative path" 'cd $D/FB/fft/IP/Input; ln -s ../../../../Dev/RefDev0/IO/AI/RefCh1/Sig/AI1 Signal && cat Signal/Name' 'AI1'
+check "remove a block" 'rmdir $D/FB/fft && ls $D/FB' ''
 
 # MultiReader2 at work: the sum of two channels, one of which changes its rate
-export SUM=$D/FB/RefFBModuleSumReader_demo
-check "add a sum" 'mkdir $SUM && ls $SUM/IP && cat $SUM/Status' $'SumPort_1\nComponentStatus: Warning: No signals connected!'
+export SUM=$D/FB/sum
+check "add a sum" 'mkdir $SUM && ln -s RefFBModuleSumReader $SUM/FunctionBlockType && ls $SUM/IP && cat $SUM/Status' $'SumPort_1\nComponentStatus: Warning: No signals connected!'
 check "a new port for each signal" 'ln -s $CH/Sig/AI0 $SUM/IP/SumPort_1/Signal && ln -s $AI/RefCh1/Sig/AI1 $SUM/IP/SumPort_2/Signal && ls $SUM/IP' $'SumPort_1\nSumPort_2\nSumPort_3'
 check "the sum is right in every row" 'echo 20 > $AI/RefCh1/props/Frequency; sleep 1; f="$CH/Sig/AI0/data.csv $AI/RefCh1/Sig/AI1/data.csv $SUM/Sig/Sum/data.csv"; head -1 $f > /dev/null; sleep 2; python3 $SCRIPTS/check_sum.py $f' 'fine'
 check "another rate is reported" 'echo false > $AI/RefCh1/props/UseGlobalSampleRate; echo 500 > $AI/RefCh1/props/SampleRate; sleep 2; cat $SUM/Status' '*Warning: SumPort_2:*rate differs*'
 check "the block recovers" 'echo true > $AI/RefCh1/props/UseGlobalSampleRate; sleep 3; cat $SUM/Status' 'ComponentStatus: Ok'
 check "remove the sum" 'rmdir $SUM && ls $D/FB' ''
-check "devices cannot be removed" 'rmdir $D/Dev/RefDev0' '*denied*'
+check "add a device" 'mkdir $D/Dev/sim && ln -s daqref://device1 $D/Dev/sim/ConnectionString && ls $D/Dev && readlink $D/Dev/sim/ConnectionString' $'RefDev0\nsim\ndaqref://device1'
+check "remove a device" 'rmdir $D/Dev/sim && ls $D/Dev' 'RefDev0'
 timeout 10 umount $dir || failed=1
 kill $server; ( sleep 10; kill -9 $server 2>/dev/null && echo "FAIL  the server did not stop" ) & wait $server; code=$?
 [[ $code == 0 ]] && echo "ok    clean exit" || { echo "FAIL  exit code $code"; failed=1; }
