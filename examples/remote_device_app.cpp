@@ -28,6 +28,7 @@ int main(int argc, char** argv)
                               .setDefaultRootDeviceLocalId(id)
                               .setLogger(daq::Logger(logFile, daq::LogLevel::Info))
                               .build();
+    instance.getContext().getLogger().flushOnLevel(daq::LogLevel::Info);  // else lines reach the file in blocks, late
     instance.addDevice("daqref://device0", config);
 
     auto server = instance.getAvailableServerTypes().get("OpenDAQNativeStreaming").createDefaultConfig();
