@@ -9,12 +9,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential cmake ninja-build ccache git ca-certificates curl jq \
         gdb strace valgrind clang-format \
         python3 python3-venv \
-        nfs-common kmod tcpdump iproute2 procps less file \
+        nfs-common libnfs-dev kmod tcpdump iproute2 procps less file \
         libx11-6 libxcursor1 libxi6 libxrandr2 libfreetype6 libgl1 libudev1 \
     && rm -rf /var/lib/apt/lists/*
 
 # The openDAQ core package, downloaded on the host: downloads/core-<sha>/*.deb (see "Updating the core" in README.md)
-ARG CORE=a061f68
+ARG CORE=102785b
 COPY downloads/core-${CORE}/ /tmp/core/
 RUN apt-get update && apt-get install -y /tmp/core/*.deb && rm -rf /tmp/core /var/lib/apt/lists/*
 
