@@ -1,0 +1,21 @@
+{
+    "version": 4,
+    "configurePresets": [
+        {
+            "name": "module",
+            "hidden": true,
+            "cacheVariables": {
+                "DAQMODULES_NFS_ENABLE_TESTS": "ON",
+                "CMAKE_PREFIX_PATH": "/opt/opendaq"
+            }
+        }
+    ],
+    "testPresets": [
+        {
+            "name": "module-test",
+            "hidden": true,
+            "configurePreset": "module",
+            "output": { "outputOnFailure": true }
+        }
+    ]
+}

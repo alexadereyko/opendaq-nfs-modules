@@ -1,0 +1,43 @@
+name: CI
+
+# Builds and tests the module on the openDAQ-CI matrix, like the ci-downstream workflow of the openDAQ modules. The core
+# is not pulled from the openDAQ stagings, which are internal to the organization: each job installs the package of the
+# core release (scripts/ci/install-core.sh), the one the Dockerfile uses.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  ci:
+    name: NFS module
+    uses: openDAQ/openDAQ-CI/.github/workflows/reusable.yml@v4
+    with:
+      # The module is POSIX only; one job per core package of the release
+      include-jobs: >
+        [
+          "ubuntu-26.04-x86_64-ninja-clang-22-release",
+          "ubuntu-24.04-armv8-ninja-gcc-14-debug",
+          "macos-26-x86_64-ninja-appleclang-17-release",
+          "macos-26-armv8-ninja-appleclang-21-release"
+        ]
+      packages: >
+        [
+          {
+            "match-jobs": ["ubuntu-*"],
+            "apt-install": ["curl", "ca-certificates", "libx11-6", "libxcursor1", "libxi6", "libxrandr2", "libfreetype6", "libgl1", "libudev1"]
+          },
+          { "match-jobs": ["ubuntu-26.04-x86_64-*"], "run": "bash scripts/ci/install-core.sh x86_64-linux-gcc-15-release" },
+          { "match-jobs": ["ubuntu-24.04-armv8-*"], "run": "bash scripts/ci/install-core.sh armv8-linux-gcc-13-release" },
+          { "match-jobs": ["macos-26-x86_64-*"], "run": "bash scripts/ci/install-core.sh x86_64-macos-apple-clang-17-release" },
+          { "match-jobs": ["macos-26-armv8-*"], "run": "bash scripts/ci/install-core.sh armv8-macos-apple-clang-21-release" }
+        ]
+      cmake-presets: >
+        [
+          {
+            "configure-preset": "module",
+            "test-preset": "module-test"
+          }
+        ]
