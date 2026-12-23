@@ -44,14 +44,17 @@ jobs:
             }
           }
         ]
-      # A TGZ of the module alone per job, uploaded as the artifact staging-<job>
+      # A TGZ of the module alone per job, uploaded as the artifact staging-<job> (in it: nfs/<tarball>). openDAQ-CI v4
+      # takes a list of named stagings; its README still shows the older enable-staging, which is ignored
       cpack-presets: >
         [
           {
-            "enable-staging": true,
-            "variables": {
-              "CPACK_COMPONENTS_ALL": "openDAQ_nfs_server_module_Runtime",
-              "CPACK_ARCHIVE_COMPONENT_INSTALL": "ON"
-            }
+            "stagings": [{
+              "name": "nfs",
+              "variables": {
+                "CPACK_COMPONENTS_ALL": "openDAQ_nfs_server_module_Runtime",
+                "CPACK_ARCHIVE_COMPONENT_INSTALL": "ON"
+              }
+            }]
           }
         ]
