@@ -13,7 +13,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libx11-6 libxcursor1 libxi6 libxrandr2 libfreetype6 libgl1 libudev1 \
     && rm -rf /var/lib/apt/lists/*
 
-# The openDAQ core and its Python package from a GitHub release (see "Updating the core" in README.md). The checksums
+# The openDAQ core and its Python package from a GitHub release. To move to another release, change the tag, the version
+# in the file names and the SHA-256 of both files (gh release view <tag> -R openDAQ/openDAQ --json assets). The checksums
 # pin the files: a release asset can be replaced under the same name.
 ARG OPENDAQ_TAG=v3.49.0-rc
 ARG OPENDAQ_VERSION=3.49.0rc
