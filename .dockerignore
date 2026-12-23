@@ -1,3 +1,2 @@
+# The image takes nothing from the project: the sources are mounted, the core comes from a release
 *
-!downloads/core-*/*.deb
-!downloads/wheels-*/*.whl
