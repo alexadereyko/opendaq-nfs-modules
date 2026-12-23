@@ -6,6 +6,9 @@ set(REPO_OPTION_PREFIX DAQMODULES_NFS)
 list(APPEND CMAKE_MESSAGE_CONTEXT ${REPO_NAME})
 add_subdirectory(cmake)
 
+# Names the install components of the module: openDAQ_nfs_server_module_Runtime / _Development
+set(SDK_NAME openDAQ)
+
 opendaq_read_file_contents("${CMAKE_CURRENT_LIST_DIR}/module_version" module_version)
 opendaq_get_version_major_minor_patch("${module_version}" ${REPO_OPTION_PREFIX}_VERSION)
 
@@ -47,4 +50,5 @@ add_subdirectory(modules/nfs_server_module)
 
 if (PROJECT_IS_TOP_LEVEL)
     add_subdirectory(examples)
+    include(cmake/Packing.cmake)
 endif()

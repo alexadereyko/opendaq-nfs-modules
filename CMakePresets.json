@@ -8,6 +8,15 @@
                 "DAQMODULES_NFS_ENABLE_TESTS": "ON",
                 "CMAKE_PREFIX_PATH": "/opt/opendaq"
             }
+        },
+        {
+            "name": "stage",
+            "hidden": true,
+            "cacheVariables": {
+                "DAQMODULES_NFS_ENABLE_TESTS": "OFF",
+                "CMAKE_PREFIX_PATH": "/opt/opendaq",
+                "CPACK_COMPONENTS_ALL": "openDAQ_nfs_server_module_Runtime"
+            }
         }
     ],
     "testPresets": [
@@ -15,7 +24,9 @@
             "name": "module-test",
             "hidden": true,
             "configurePreset": "module",
-            "output": { "outputOnFailure": true }
+            "output": {
+                "outputOnFailure": true
+            }
         }
     ]
 }
